@@ -1,4 +1,4 @@
-import { acceptedEvents, expenses, noteBudgets, noteEvents, paidEvents, sentBudgets } from '../lib/builders';
+import { acceptedEvents, expenses, noteBudgets, noteEvents, paidEvents, roleUsers, sentBudgets } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 
@@ -21,5 +21,18 @@ export const dashboardSeeds: FlowSeed[] = [
     flow: '12.2',
     summary: '3 festas aceitas a receber (cada uma com despesa), 3 festas quitadas, 3 orçamentos enviados em aberto e 3 despesas da empresa no mês, para os relatórios terem o que somar.',
     run: noteMonth,
+  },
+  {
+    flow: '12.4',
+    summary: '3 festas aceitas pelo link do cliente e 3 festas quitadas pelo Dono, todas movimentadas na hora da carga, e os logins de Administrador, Gestor e Financeiro, para o card "Últimas atividades" do Início aparecer para quem não fez o movimento (vale por 24 horas).',
+    run: async (lot) => {
+      // Etapa 319 — o card mostra o que OUTRA pessoa fez nas últimas 24 h: o
+      // movimento é do Dono e do cliente, e quem testa entra com outro perfil.
+      await roleUsers(lot);
+      noteEvents(lot, 'aceita pelo cliente, movimentada agora', await acceptedEvents(lot, 20));
+      (await paidEvents(lot)).forEach((e, i) =>
+        lot.note(`Festa quitada ${i + 1} (pagamento registrado agora pelo Dono)`, `Cliente ${e.clientName} · pago R$ ${e.total.toFixed(2).replace('.', ',')}`),
+      );
+    },
   },
 ];

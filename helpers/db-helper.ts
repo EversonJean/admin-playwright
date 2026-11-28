@@ -111,6 +111,27 @@ export function disableFeatureFlagDirect(tenantId: string, entitlementKey: strin
 }
 
 /**
+ * Desliga a chave mesmo quando o PLANO a inclui (o trial traz parte dos
+ * add-ons): desativa as ativações da chave e grava uma ativação com
+ * `ValueBool = false`, que vence o plano (`EntitlementService`: add-on ativo
+ * sobrescreve). O `disableFeatureFlagDirect` só desfaz o que o
+ * `enableFeatureFlagDirect` ligou.
+ */
+export function forceFeatureFlagOffDirect(tenantId: string, entitlementKey: string): void {
+  disableFeatureFlagDirect(tenantId, entitlementKey);
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeKey = entitlementKey.replace(/'/g, "''").toLowerCase();
+  execSql(`
+    INSERT INTO "AddonActivations"
+      ("Id", "TenantId", "AddonCode", "EntitlementKey", "Type", "ValueBool",
+       "IsActive", "ActivatedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      (gen_random_uuid(), '${safeTenant}', 'e2e_test_off', '${safeKey}', 'Bool', false,
+       true, now(), now(), now(), false);
+  `);
+}
+
+/**
  * Cria um WhatsAppTemplate Approved direto no banco — necessario pros
  * specs de outbound (11.2) ja que templates sao cross-tenant gerenciados
  * por SuperAdmin, e o fixture `tenant` so cria admin de tenant. Devolve
@@ -716,6 +737,46 @@ export function expireEventFormLinkDirect(eventId: string): void {
   const safeId = eventId.replace(/'/g, "''");
   execSql(
     `UPDATE "Events" SET "FormPublicTokenExpiresAt" = now() - interval '1 minute' WHERE "Id" = '${safeId}';`,
+  );
+}
+
+/**
+ * Link público do orçamento vencido agora. A validade real é a do envio
+ * (`Budget:PublicLinkValidityDays`); o aceite não a renova (PLANO-HISTORICO-DO-EVENTO
+ * §8 item 2 regra 3), então o "link vencido" se reproduz movendo o prazo.
+ */
+export function expireBudgetPublicLinkDirect(budgetId: string): void {
+  const safeId = budgetId.replace(/'/g, "''");
+  execSql(
+    `UPDATE "Budgets" SET "PublicTokenExpiresAt" = now() - interval '1 minute' WHERE "Id" = '${safeId}';`,
+  );
+}
+
+/**
+ * Vencimento da parcela movido sem passar pelo plano. Criar a parcela já
+ * vencida não reproduz o "venceu ontem": o `CreateAsync` do plano recalcula o
+ * status na hora e ela nasce `Overdue`, que a varredura do ciclo diário
+ * (`Pending`/`PartiallyPaid`) não lê. No uso real a parcela nasce antes do
+ * vencimento e fica `Pending` até alguém pagar; aqui ela nasce no futuro e a
+ * data volta para o passado, com o status intocado.
+ */
+export function setInstallmentDueDateDirect(installmentId: string, isoDate: string): void {
+  const safeId = installmentId.replace(/'/g, "''");
+  const safeDate = isoDate.replace(/'/g, "''");
+  execSql(`UPDATE "EventInstallments" SET "DueDate" = '${safeDate}' WHERE "Id" = '${safeId}';`);
+}
+
+/**
+ * Prazo de confirmação da escala vencido agora: a confirmação automática
+ * (`POST /api/events/collaborators/auto-confirm`) só pega a escala `Pending`
+ * com o prazo no passado, e a festa não nasce com o prazo vencido.
+ */
+export function expireCollaboratorConfirmationDeadlineDirect(eventId: string, collaboratorId: string): void {
+  const safeEvent = eventId.replace(/'/g, "''");
+  const safeCollaborator = collaboratorId.replace(/'/g, "''");
+  execSql(
+    `UPDATE "EventCollaborators" SET "ConfirmationDeadline" = now() - interval '1 hour' ` +
+      `WHERE "EventId" = '${safeEvent}' AND "CollaboratorId" = '${safeCollaborator}';`,
   );
 }
 

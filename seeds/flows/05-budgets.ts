@@ -1,4 +1,13 @@
-import { acceptedEvents, communityEvents, draftBudgets, noteBudgets, noteEvents, sentBudgets, whatsappChannel } from '../lib/builders';
+import {
+  acceptedBudgetsWithNews,
+  acceptedEvents,
+  communityEvents,
+  draftBudgets,
+  noteBudgets,
+  noteEvents,
+  sentBudgets,
+  whatsappChannel,
+} from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { noteActivities, noteClients, notePackages } from '../lib/notes';
 import { brDate } from '../lib/random';
@@ -21,8 +30,17 @@ export const budgetSeeds: FlowSeed[] = [
   },
   {
     flow: '5.3',
-    summary: '3 orçamentos enviados, cada um com o link público do cliente: um para aceitar, um para pedir alteração e um para deixar sem resposta.',
-    run: async (lot) => noteBudgets(lot, 'enviado', await sentBudgets(lot)),
+    summary: '3 orçamentos enviados, cada um com o link público do cliente (um para aceitar, um para pedir alteração e um para deixar sem resposta), e 4 orçamentos já aceitos pelo link, com a festa e novidades para o bloco "Acompanhe seu evento": só o aceite; o aceite e o pagamento; o aceite, o pagamento e uma pessoa da equipe confirmada; e uma venda via parceiro paga.',
+    run: async (lot) => {
+      noteBudgets(lot, 'enviado', await sentBudgets(lot));
+      // Etapa 319 — o resumo do evento ao cliente (CF-04, CE-10).
+      (await acceptedBudgetsWithNews(lot)).forEach((b, i) =>
+        lot.note(
+          `Orçamento aceito ${i + 1}${b.partnerSale ? ' (venda via parceiro)' : ''}`,
+          `Cliente ${b.clientName} · festa em ${brDate(b.eventDate)} · ${b.venue} · ${b.news} · link do cliente: ${b.publicUrl}`,
+        ),
+      );
+    },
   },
   {
     flow: '5.4',
