@@ -83,10 +83,21 @@ Playwright sobe o back e falha quando reaproveita. Valor que o fake precisa
 conferir (ex.: `WhatsApp:AppId`/`AppSecret`, PLANO-SEGURANCA E143/E147) e
 default literal no fake, igual ao do `appsettings.E2E.json`.
 
-[NOTA] O `webServer` tem timeout de 180s e o back sobe com `dotnet run`, que
-**compila**. Em build frio isso estoura e o erro e so
-`Timed out waiting 180000ms from config.webServer`, sem dizer qual servidor.
+[NOTA] O `webServer` tem timeout de 180 s no back e de 300 s nos dois fronts
+(`admin-frontend` e `super-admin`). O back sobe com `dotnet run`, que
+**compila**; o build frio do `ng serve` leva ~141 s sozinho (2026-11-28) e no
+e2e compila em paralelo com o back e com o outro front. Estourado, o erro e so
+`Timed out waiting <N>ms from config.webServer`, sem dizer qual servidor.
 Rode `dotnet build` no `admin-backend` antes da primeira execucao do dia.
+
+[ALERTA] Estouro com o back logando `Now listening on https://localhost:<porta>`
+e o health falhando com `Client network socket disconnected before secure TLS
+connection was established` nao e lentidao: a chave do certificado HTTPS de
+desenvolvimento ficou ilegivel (DPAPI, depois de redefinicao de senha da conta
+Windows). Subir o timeout nao resolve (2026-11-28, 300 s no back). Teste:
+`GetRSAPrivateKey` + `SignData` no cert `CN=localhost` de `Cert:\CurrentUser\My`;
+quebrado, remova o cert e rode `dotnet dev-certs https`. Para ver qual servidor
+nao subiu: `DEBUG=pw:webserver` no Playwright.
 
 ## Regras
 

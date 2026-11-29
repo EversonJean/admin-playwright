@@ -19,16 +19,24 @@ const PG_USER = process.env.PG_USER ?? 'postgres';
 const PG_PASSWORD = process.env.PG_PASSWORD ?? 'postgres';
 const PG_DATABASE = process.env.PG_DATABASE ?? 'adminbackend';
 
+/**
+ * [ALERTA] No Windows o `psql.exe` recebe o `-c` na página de código ANSI, e o
+ * texto acentuado chegava ao banco como byte inválido em UTF-8 (`sequência de
+ * bytes é inválida para codificação "UTF8"`; massa 6.15, 2026-11-29). SQL com
+ * caractere fora do ASCII vai pela entrada padrão, em UTF-8, numa transação só
+ * e parando no primeiro erro, como o `-c` faz; o resto segue pelo `-c`. Pela
+ * entrada padrão sai o resultado de cada comando, não só o do último: com
+ * acento, leia de volta num `execSql` à parte.
+ */
 export function execSql(sql: string): string {
-  return execFileSync(
-    PSQL_PATH,
-    ['-U', PG_USER, '-h', PG_HOST, '-p', PG_PORT, '-d', PG_DATABASE, '-t', '-A', '-c', sql],
-    {
-      env: { ...process.env, PGPASSWORD: PG_PASSWORD },
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  ).trim();
+  const base = ['-U', PG_USER, '-h', PG_HOST, '-p', PG_PORT, '-d', PG_DATABASE, '-t', '-A'];
+  const viaStdin = /[^\x00-\x7f]/.test(sql);
+  return execFileSync(PSQL_PATH, viaStdin ? [...base, '-q', '-1', '-v', 'ON_ERROR_STOP=1'] : [...base, '-c', sql], {
+    env: { ...process.env, PGPASSWORD: PG_PASSWORD, PGCLIENTENCODING: 'UTF8' },
+    encoding: 'utf-8',
+    input: viaStdin ? sql : undefined,
+    stdio: [viaStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+  }).trim();
 }
 
 /**
@@ -172,8 +180,8 @@ export function seedApprovedWhatsAppTemplateDirect(input: {
  * modelo" a falha de canal (`WhatsAppOutbound.TemplateNotInWaba`); nos dois
  * casos o WhatsApp não sai. Nenhum spec afirma o motivo do não envio hoje.
  *
- * [ALERTA] `body` em ASCII: o `psql.exe` recebe o `-c` na página de código
- * ANSI do Windows, e "Olá" chega como byte inválido em UTF-8 (o INSERT falha).
+ * [NOTA] `body` pode ter acento: o `execSql` manda SQL fora do ASCII pela
+ * entrada padrão, em UTF-8 (2026-11-29; antes o "Olá" quebrava o INSERT).
  */
 export function ensureTriggerWhatsAppTemplateDirect(input: {
   trigger: string;
@@ -720,10 +728,164 @@ export function expireEventFormLinkDirect(eventId: string): void {
 }
 
 /**
+ * Festa de ontem encerrada há `hoursAgo` horas (Etapa 296, checkout da festa).
+ * Não há endpoint que encerre festa no passado: a festa não nasce no passado e
+ * o encerramento usa o relógio do back, então data, status e `CompletedAt` vão
+ * direto no banco. Com `hoursAgo` acima do prazo da conclusão automática (12 h
+ * por padrão), o ciclo diário (`trigger-overdue`) já alcança a festa.
+ */
+export function completeEventInThePastDirect(eventId: string, hoursAgo: number): void {
+  const safeId = eventId.replace(/'/g, "''");
+  const safeHours = Math.trunc(hoursAgo);
+  execSql(`
+    UPDATE "Events"
+       SET "EventDate" = current_date - 1, "EndDate" = current_date - 1,
+           "Status" = 'Completed', "CompletedAt" = now() - interval '${safeHours} hours'
+     WHERE "Id" = '${safeId}';
+  `);
+}
+
+/** Uma sugestão da IA para o checkout (Etapa 297): o tipo pelo nome do enum `CheckoutItemKind`. */
+export interface CheckoutAiSuggestionSeed {
+  title: string;
+  kind: 'Task' | 'ReturnMaterial' | 'ClientTalk';
+  reason: string;
+}
+
+/** Id do checkout vivo da festa; lança se a festa ainda não abriu o checkout (o GET gera). */
+function eventCheckoutIdDirect(eventId: string): string {
+  const safeId = eventId.replace(/'/g, "''");
+  const id = execSql(`SELECT "Id" FROM "EventCheckouts" WHERE "EventId" = '${safeId}' AND "IsDeleted" = false;`);
+  if (!id) throw new Error(`a festa ${eventId} não tem checkout: abra-o (GET /api/events/{id}/checkout) antes`);
+  return id;
+}
+
+/**
+ * Sugestões da IA gravadas no checkout já aberto da festa (Etapa 297, 6.15):
+ * `Suggested`, origem `Ai`, sem chave, não obrigatórias, com o motivo, como o
+ * `EventCheckout.AddAiSuggestions` grava, e `LastAiSuggestedAt` de
+ * `suggestedMinutesAgo` minutos atrás (o cooldown de 1 hora do "Sugerir de
+ * novo" conta dele). Direto no banco porque o provedor de IA de teste não
+ * devolve itens de checkout, e aceitar ou descartar precisa de sugestão gravada.
+ */
+export function seedCheckoutAiSuggestionsDirect(
+  eventId: string,
+  suggestions: CheckoutAiSuggestionSeed[],
+  suggestedMinutesAgo: number,
+): void {
+  const checkoutId = eventCheckoutIdDirect(eventId);
+  const minutes = Math.trunc(suggestedMinutesAgo);
+  const esc = (v: string) => v.replace(/'/g, "''");
+  const values = suggestions
+    .map((s, i) => `(${i + 1}, '${esc(s.title)}', '${esc(s.kind)}', '${esc(s.reason)}')`)
+    .join(', ');
+  execSql(`
+    INSERT INTO "EventCheckoutItems"
+      ("Id", "TenantId", "EventCheckoutId", "Source", "Title", "Kind", "IsMandatory", "Status",
+       "IsStale", "IsTouched", "AiReason", "SortOrder", "CreatedAt", "UpdatedAt", "IsDeleted")
+    SELECT gen_random_uuid(), c."TenantId", c."Id", 'Ai', s.title, s.kind, false, 'Suggested',
+           false, false, s.reason,
+           (SELECT COALESCE(MAX(i."SortOrder"), 0) FROM "EventCheckoutItems" i WHERE i."EventCheckoutId" = c."Id") + s.ord,
+           now(), now(), false
+      FROM "EventCheckouts" c
+     CROSS JOIN (VALUES ${values}) AS s(ord, title, kind, reason)
+     WHERE c."Id" = '${checkoutId}';
+    UPDATE "EventCheckouts"
+       SET "LastAiSuggestedAt" = now() - interval '${minutes} minutes', "UpdatedAt" = now()
+     WHERE "Id" = '${checkoutId}';
+  `);
+}
+
+/**
+ * Recua o `LastAiSuggestedAt` do checkout da festa para `minutesAgo` minutos
+ * antes do `now()` do banco, que é o relógio do back (Etapa 297, 6.15): a stack
+ * do e2e não tem relógio controlável, e o "Sugerir de novo" depois de 1 hora
+ * (R-E5) precisa do cooldown vencido sem esperar.
+ */
+export function backdateCheckoutAiSuggestedAtDirect(eventId: string, minutesAgo: number): void {
+  const checkoutId = eventCheckoutIdDirect(eventId);
+  const minutes = Math.trunc(minutesAgo);
+  execSql(`
+    UPDATE "EventCheckouts"
+       SET "LastAiSuggestedAt" = now() - interval '${minutes} minutes', "UpdatedAt" = now()
+     WHERE "Id" = '${checkoutId}';
+  `);
+}
+
+/**
+ * Completa o checkout aberto da festa com itens manuais pendentes até `total`
+ * itens vivos (Etapa 297, 6.15: o teto de 60 do "Sugerir de novo"). Montar 60
+ * itens pela tela ou pela API custaria dezenas de chamadas sem provar nada.
+ */
+export function fillCheckoutItemsDirect(eventId: string, total: number): void {
+  const checkoutId = eventCheckoutIdDirect(eventId);
+  const target = Math.trunc(total);
+  execSql(`
+    INSERT INTO "EventCheckoutItems"
+      ("Id", "TenantId", "EventCheckoutId", "Source", "Title", "Kind", "IsMandatory", "Status",
+       "IsStale", "IsTouched", "SortOrder", "CreatedAt", "UpdatedAt", "IsDeleted")
+    SELECT gen_random_uuid(), c."TenantId", c."Id", 'Manual', 'Item extra ' || n || ' da massa', 'Task', false, 'Pending',
+           false, false,
+           (SELECT COALESCE(MAX(i."SortOrder"), 0) FROM "EventCheckoutItems" i WHERE i."EventCheckoutId" = c."Id") + n,
+           now(), now(), false
+      FROM "EventCheckouts" c
+     CROSS JOIN generate_series(1, GREATEST(0, ${target} - (
+       SELECT COUNT(*) FROM "EventCheckoutItems" i WHERE i."EventCheckoutId" = '${checkoutId}' AND i."IsDeleted" = false
+     ))::int) AS n
+     WHERE c."Id" = '${checkoutId}';
+  `);
+}
+
+/**
  * Exclusão lógica da conversa. Não há endpoint nem tela que exclua conversa (o
  * caminho é arquivar); o soft-delete existe e a anonimização por titular tem de
  * alcançá-lo (PLANO-SEGURANCA §14, E167).
  */
+/**
+ * Quantas avaliações do cliente (item `ClientRating` do checkout) o
+ * `EventCheckoutClientRatingHandler` da Voz do cliente (Etapa 298) já tratou:
+ * o transporte grava `ProcessedMessages` depois do handler, inclusive quando ele
+ * sai sem gravar (card desligado, plano sem `feature_ai`). É o sinal de que o
+ * Outbox já entregou, para afirmar "não gravou" sem corrida com quem muda o
+ * card ou o plano logo depois.
+ */
+export function checkoutRatingHandledCountDirect(checkoutItemId: string): number {
+  const safeItem = checkoutItemId.replace(/'/g, "''").toLowerCase();
+  return parseInt(
+    execSql(`
+      SELECT COUNT(*)
+        FROM "ProcessedMessages" p
+        JOIN "OutboxMessages" o ON o."MessageId" = p."MessageId"
+       WHERE p."Consumer" = 'EventCheckoutClientRatingHandler'
+         AND o."MessageType" = 'EventCheckoutClientRatingRecordedIntegrationEvent'
+         AND lower(o."Payload") LIKE '%${safeItem}%';
+    `),
+    10,
+  );
+}
+
+/**
+ * Quantos pedidos de sugestão da IA do checkout da festa (Etapa 297) o
+ * `EventCheckoutAiSuggestionHandler` já tratou: o transporte grava
+ * `ProcessedMessages` depois do handler, inclusive quando ele sai sem pedir à
+ * IA (plano sem `feature_ai`, cota). É o sinal de que o Outbox já entregou,
+ * para afirmar "nasceu só com o modelo" sem sleep fixo.
+ */
+export function checkoutAiSuggestionHandledCountDirect(eventId: string): number {
+  const safeEvent = eventId.replace(/'/g, "''").toLowerCase();
+  return parseInt(
+    execSql(`
+      SELECT COUNT(*)
+        FROM "ProcessedMessages" p
+        JOIN "OutboxMessages" o ON o."MessageId" = p."MessageId"
+       WHERE p."Consumer" = 'EventCheckoutAiSuggestionHandler'
+         AND o."MessageType" = 'EventCheckoutAiSuggestionRequestedIntegrationEvent'
+         AND lower(o."Payload") LIKE '%${safeEvent}%';
+    `),
+    10,
+  );
+}
+
 export function softDeleteConversationDirect(conversationId: string): void {
   const safeId = conversationId.replace(/'/g, "''");
   execSql(`UPDATE "Conversations" SET "IsDeleted" = true, "UpdatedAt" = now() WHERE "Id" = '${safeId}';`);

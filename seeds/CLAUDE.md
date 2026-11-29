@@ -12,6 +12,7 @@ Carga de **massa de teste manual**: cria, na aplicação que já está no ar, um
 | `lib/random.ts` | sorteio com semente (id do lote): nomes, CPF/CNPJ válidos, celular, endereço, datas |
 | `lib/builders.ts` | construtores: cadastro (um por lote, `lot.once`) e movimento (novo a cada chamada) |
 | `lib/notes.ts` | anotações do relatório do lote, no nome que a pessoa vê na tela |
+| `lib/checkout.ts` | o checkout da festa que os fluxos 6.12 a 6.15, 12.3 e 13.10 dividem: modelo, festas do escritório, festas de hoje com equipe no Portal, as sugestões da IA (6.15), a avaliação do cliente que vai à Voz do cliente (12.3) e o ponto de partida do fluxo completo FC-37. Fica em `lib/` porque um arquivo de área importar o outro fecharia um ciclo |
 | `flows/<NN>-<area>.ts` | uma entrada `FlowSeed` por fluxo da área; `flows/full-flows.ts` para os `FC-NN`; `flows/index.ts` junta tudo |
 
 ## Forma de um seed novo

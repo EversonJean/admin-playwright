@@ -1,7 +1,25 @@
-import { acceptedEvents, checklistEvents, noteEvents, rainParties, staffEvents } from '../lib/builders';
+import {
+  acceptedEvents,
+  checklistEvents,
+  noteEvents,
+  rainParties,
+  staffEvents,
+} from '../lib/builders';
+import { CHECKOUT_MANDATORY_ITEM, PORTAL_CHECKOUT_RULE_TITLE, todayCheckoutParties } from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 import { noteCollaborators, notePortalUsers, noteSkills } from '../lib/notes';
+
+/**
+ * Etapa 295 (13.10): três festas de HOJE com o checkout ligado, cada uma com
+ * líder e colega confirmados, um escalado sem responder e um que recusou, todos
+ * com acesso ao Portal (`todayCheckoutParties`, em `lib/checkout.ts`).
+ */
+async function noteTodayCheckoutParties(lot: Lot): Promise<void> {
+  const { parties, lines, equipment } = await todayCheckoutParties(lot);
+  noteEvents(lot, 'hoje, checkout aberto', parties, (_, i) => lines[i]!);
+  lot.note('Checkout da festa', `ligado · seis itens sugeridos + "${CHECKOUT_MANDATORY_ITEM}" (obrigatório) · regra "${PORTAL_CHECKOUT_RULE_TITLE}" no ${equipment.name}`);
+}
 
 /** Três festas com líder e apoio escalados (aguardando confirmação) e o acesso ao Portal de cada colaborador. */
 async function noteStaffedWithPortal(lot: Lot): Promise<void> {
@@ -50,6 +68,11 @@ export const portalSeeds: FlowSeed[] = [
       await noteStaffedWithPortal(lot);
       await noteCollaborators(lot);
     },
+  },
+  {
+    flow: '13.10',
+    summary: '3 festas de hoje numa empresa com o checkout ligado, cada uma levando um produto retornável e um brinquedo locado com regra de checkout, e em cada festa 4 colaboradores com acesso ao Portal: o líder e um colega confirmados, um escalado que ainda não respondeu e um que recusou.',
+    run: noteTodayCheckoutParties,
   },
 ];
 
