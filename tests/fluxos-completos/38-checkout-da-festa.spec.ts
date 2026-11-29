@@ -39,11 +39,11 @@ import { RoleSession, loginAsRole, openSessionPage, setupAcceptedEvent } from '.
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo completo: 37 — Checkout da festa, do modelo à revisão do gestor
+ * Fluxo completo: 38 — Checkout da festa, do modelo à revisão do gestor
  * Diagrama: — (o plano é a fonte: docs/implementar/PLANO-CHECKOUT-DA-FESTA.md
  * §2 "Geração e recálculo", §5 R6/R7, §6 itens 1, 3, 5 e 6, §7 item 4, §8;
  * registro e2e E1, E3, E4 e E5). As regras uma a uma estão nos specs por
- * fluxo (6.12 a 6.15, 13.10 e 12.3); aqui se prova o encadeamento.
+ * fluxo (6.18 a 6.21, 13.10 e 12.3); aqui se prova o encadeamento.
  *
  * E1: a festa com produto retornável e brinquedo locado cujo tipo tem regra
  * nasce com "Recolher {produto}" e a regra; o líder descarta um item com motivo
@@ -117,7 +117,7 @@ function ratingOf(checkout: MyEventCheckout) {
   return item;
 }
 
-test.describe('Fluxo completo 37 — Checkout da festa', () => {
+test.describe('Fluxo completo 38 — Checkout da festa', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

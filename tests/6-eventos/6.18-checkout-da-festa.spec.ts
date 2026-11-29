@@ -16,8 +16,8 @@ import { RoleSession, loginAsRole, openSessionPage } from '../../helpers/setup-f
 import { smokeRoute } from '../../helpers/smoke';
 
 /**
- * Fluxo: 6.12 — Checkout da festa (modelo e regras por material)
- * Diagrama: docs/fluxos/negocio-6.12-checkout-da-festa.mmd
+ * Fluxo: 6.18 — Checkout da festa (modelo e regras por material)
+ * Diagrama: docs/fluxos/negocio-6.18-checkout-da-festa.mmd
  * Plano: docs/implementar/PLANO-CHECKOUT-DA-FESTA.md §3 (CK-A), R9; registro e2e E8 (o modelo).
  *
  * E8: o Gerente e o Financeiro leem o modelo (itens de toda festa e regras por
@@ -25,12 +25,12 @@ import { smokeRoute } from '../../helpers/smoke';
  * escrita feita por fora da tela é recusada com 403 sem mudar nada (CE-07,
  * CE-08); a empresa B não vê o modelo nem a regra da A, e gravar ou excluir o
  * item, a regra, o produto ou a categoria da A responde 404 (CE-10, R2, R3, R9).
- * O checkout de cada festa (o resto do E8) está no `6.14`.
+ * O checkout de cada festa (o resto do E8) está no `6.20`.
  */
 
 const SETUP_ROUTE = '/app/settings/event-checkout';
 
-test.describe('Fluxo 6.12 — Checkout da festa: modelo e regras por material', () => {
+test.describe('Fluxo 6.18 — Checkout da festa: modelo e regras por material', () => {
   test('@flow E8: Manager and Financial read the template and the rules without any write button, with the switch disabled, and every write through the API returns 403 and changes nothing', async ({
     authApi,
     browser,

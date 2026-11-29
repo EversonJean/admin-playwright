@@ -8,8 +8,8 @@ import { assertOk, readJson, unwrapList } from './response';
  * a visão da equipe no Portal (`/api/portal/my-events/{id}/checkout/*`) e a
  * revisão do gestor (`checkout/review`, `/api/event-checkouts/pending-review`,
  * o card do Início e o aviso "Checkout para revisar") e as sugestões da IA
- * (CK-E: `checkout/suggest`, `items/{id}/accept`), para os specs `6.12`,
- * `6.13`, `6.14`, `6.15` e `13.10`. A massa manual (`seeds/lib/checkout.ts`) faz o
+ * (CK-E: `checkout/suggest`, `items/{id}/accept`), para os specs `6.18`,
+ * `6.19`, `6.20`, `6.21` e `13.10`. A massa manual (`seeds/lib/checkout.ts`) faz o
  * mesmo pelo `Lot`; aqui é pela API autenticada do teste.
  */
 
@@ -287,7 +287,7 @@ export async function apiGetHomeCheckoutReview(
   return { section: home.eventCheckoutReview, allClear: home.allClear.includes(HOME_CHECKOUT_REVIEW_KEY) };
 }
 
-/** Os avisos "Checkout para revisar" (tipo 48) da festa no sino do usuário da API. */
+/** Os avisos "Checkout para revisar" (tipo 55) da festa no sino do usuário da API. */
 export async function apiListCheckoutToReviewNotices(api: APIRequestContext, eventId: string): Promise<NotificationItem[]> {
   return (await apiListNotifications(api)).filter(
     (n) => n.type === 'EventCheckoutToReview' && n.contextEntityId === eventId,
@@ -424,7 +424,7 @@ export function checkoutTab(page: Page) {
 
 /**
  * Tempo da primeira carga do detalhe do evento num worker: com o `ng serve`
- * recém-compilado ela passou dos 20 s, e a tela abriu logo depois (6.14, 2026-11-28).
+ * recém-compilado ela passou dos 20 s, e a tela abriu logo depois (6.20, 2026-11-28).
  */
 const EVENT_DETAIL_COLD_LOAD = 60_000;
 

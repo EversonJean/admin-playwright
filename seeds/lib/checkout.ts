@@ -26,16 +26,16 @@ import { dayPlus, randomPeople } from './random';
 
 /**
  * Checkout da festa (PLANO-CHECKOUT-DA-FESTA): o que as massas dos fluxos
- * 6.12, 6.13, 6.14, 6.15, 12.3, 13.10 e FC-37 dividem. Mora aqui, e não num arquivo de
- * área, porque o 6.15 e o 12.3 precisam da festa de hoje do Portal (13.10) e das
- * festas do escritório (6.14): importar um arquivo de área do outro fecharia um
+ * 6.18, 6.19, 6.20, 6.21, 12.3, 13.10 e FC-38 dividem. Mora aqui, e não num arquivo de
+ * área, porque o 6.21 e o 12.3 precisam da festa de hoje do Portal (13.10) e das
+ * festas do escritório (6.20): importar um arquivo de área do outro fecharia um
  * ciclo.
  */
 
-/** Etapa 293 (6.12): os retornáveis das regras por material. */
+/** Etapa 293 (6.18): os retornáveis das regras por material. */
 export const CHECKOUT_REUSABLE_PRODUCTS = ['Pula-pula Castelo', 'Cama elástica', 'Piscina de bolinhas'] as const;
 
-/** Etapa 294 (6.14): o item obrigatório do modelo (CE-14) e a regra do segundo retornável (CF-05). */
+/** Etapa 294 (6.20): o item obrigatório do modelo (CE-14) e a regra do segundo retornável (CF-05). */
 export const CHECKOUT_MANDATORY_ITEM = 'Recolher o lixo da festa';
 export const CHECKOUT_RULE_TITLE = 'Dobrar a lona e conferir as molas';
 
@@ -49,7 +49,7 @@ const PORTAL_CHECKOUT_TIMES: ReadonlyArray<readonly [string, string]> = [
   ['18:00', '21:00'],
 ];
 
-/** Os retornáveis do checkout, um cadastro por lote (o 6.12, o 6.14 e o 13.10 dividem). */
+/** Os retornáveis do checkout, um cadastro por lote (o 6.18, o 6.20 e o 13.10 dividem). */
 export function checkoutReusableProducts(lot: Lot): Promise<Named[]> {
   return lot.once('checkoutReusableProducts', async () => {
     const out: Named[] = [];
@@ -62,7 +62,7 @@ export function checkoutReusableProducts(lot: Lot): Promise<Named[]> {
 }
 
 /**
- * Etapa 294 (6.14): checkout ligado, os seis itens sugeridos mais um obrigatório
+ * Etapa 294 (6.20): checkout ligado, os seis itens sugeridos mais um obrigatório
  * e uma regra por material no segundo retornável, uma vez por lote (o 13.10
  * reusa). Pelos endpoints da tela "Checkout da festa", que não têm helper no
  * `api-entities`.
@@ -89,7 +89,7 @@ export async function checkoutTemplate(lot: Lot): Promise<void> {
 }
 
 /**
- * Etapa 294 (6.14): o modelo acima e `count` festas aceitas, cada uma levando um
+ * Etapa 294 (6.20): o modelo acima e `count` festas aceitas, cada uma levando um
  * retornável na lista "o que levar" (atividade com o produto).
  */
 export async function checkoutParties(
@@ -158,13 +158,13 @@ export function portalCheckoutEquipmentType(lot: Lot): Promise<Named> {
 }
 
 /**
- * Etapa 295 (13.10): festas de HOJE com o checkout ligado (modelo do 6.14:
+ * Etapa 295 (13.10): festas de HOJE com o checkout ligado (modelo do 6.20:
  * seis itens sugeridos e um obrigatório), cada uma levando um retornável na
  * lista "o que levar" e uma unidade locada do tipo com regra. Em cada festa,
  * quatro colaboradores novos com acesso ao Portal: líder e colega confirmados,
  * um escalado que não respondeu e um que recusou (quatro por festa porque as
  * festas são no mesmo dia). Devolve as festas e a linha de anotação de cada uma.
- * O 6.15 pede uma festa em outro horário (`times`), para não sobrepor as do 13.10
+ * O 6.21 pede uma festa em outro horário (`times`), para não sobrepor as do 13.10
  * no mesmo lote.
  */
 export async function todayCheckoutParties(
@@ -233,10 +233,10 @@ export async function todayCheckoutParties(
   return { parties, lines, equipment };
 }
 
-// ───────────────────────────── 6.15: sugestões da IA ─────────────────────────────
+// ───────────────────────────── 6.21: sugestões da IA ─────────────────────────────
 
 /**
- * Etapa 297 (6.15): as três sugestões gravadas, uma por grupo da lista
+ * Etapa 297 (6.21): as três sugestões gravadas, uma por grupo da lista
  * ("Recolher", "Cliente" e "Tarefas"), com títulos que o modelo e o material
  * não geram (a IA nunca repete item da lista).
  */
@@ -258,7 +258,7 @@ export const CHECKOUT_AI_SUGGESTIONS: CheckoutAiSuggestionSeed[] = [
   },
 ];
 
-/** Etapa 297 (6.15): horário da festa de hoje do Portal, fora dos três do 13.10. */
+/** Etapa 297 (6.21): horário da festa de hoje do Portal, fora dos três do 13.10. */
 const AI_PORTAL_TIMES: ReadonlyArray<readonly [string, string]> = [['07:00', '08:30']];
 
 /** O que cada festa preparada do escritório tem, para a anotação e para o seed. */
@@ -269,7 +269,7 @@ const AI_PREPARED_STATES = [
 ] as const;
 
 /**
- * Etapa 297 (6.15): o add-on de IA, os logins de perfil, 3 festas com o
+ * Etapa 297 (6.21): o add-on de IA, os logins de perfil, 3 festas com o
  * checkout ainda não aberto, 3 com o checkout aberto e as sugestões gravadas
  * (com o carimbo da última sugestão em cada situação do "Sugerir de novo") e 1
  * festa de hoje com líder e colega confirmados no Portal, também com as
@@ -307,7 +307,7 @@ export async function aiCheckoutParties(lot: Lot): Promise<{
   return { fresh, prepared, today };
 }
 
-/** O recurso "Checkout da festa com IA" da Central de IA, uma vez por lote (o 6.15 e o FC-37). */
+/** O recurso "Checkout da festa com IA" da Central de IA, uma vez por lote (o 6.21 e o FC-38). */
 function checkoutAiCard(lot: Lot): Promise<boolean> {
   return lot.once('aiCheckoutCard', async () => {
     await apiSetAiFeature(lot.api, 'ai_checkout', true);
@@ -315,7 +315,7 @@ function checkoutAiCard(lot: Lot): Promise<boolean> {
   });
 }
 
-/** O recurso "Voz do cliente" da Central de IA, uma vez por lote (o 12.3 e o FC-37). */
+/** O recurso "Voz do cliente" da Central de IA, uma vez por lote (o 12.3 e o FC-38). */
 function voiceOfClientCard(lot: Lot): Promise<boolean> {
   return lot.once('voiceOfClientCard', async () => {
     await apiSetAiFeature(lot.api, 'ai_voice_of_client', true);
@@ -329,7 +329,7 @@ function voiceOfClientCard(lot: Lot): Promise<boolean> {
 export const ON_SITE_SEEDED_RATING = 4;
 export const ON_SITE_SEEDED_COMMENT = 'A equipe foi ótima com as crianças';
 
-/** Etapa 298 (12.3): horário da festa de hoje do Portal, fora dos do 13.10 e do 6.15. */
+/** Etapa 298 (12.3): horário da festa de hoje do Portal, fora dos do 13.10 e do 6.21. */
 const ON_SITE_PORTAL_TIMES: ReadonlyArray<readonly [string, string]> = [['12:15', '13:45']];
 
 /**
@@ -365,9 +365,9 @@ export async function onSiteRatingParties(lot: Lot): Promise<{
   return { pending, rated, today };
 }
 
-// ───────────────────────── FC-37: o checkout da festa de ponta a ponta ─────────────────────────
+// ───────────────────────── FC-38: o checkout da festa de ponta a ponta ─────────────────────────
 
-/** FC-37: horários das festas de hoje, fora dos do 13.10, do 6.15 e do 12.3. */
+/** FC-38: horários das festas de hoje, fora dos do 13.10, do 6.21 e do 12.3. */
 const FULL_FLOW_PORTAL_TIMES: ReadonlyArray<readonly [string, string]> = [
   ['17:15', '17:55'],
   ['21:15', '22:15'],
@@ -375,13 +375,13 @@ const FULL_FLOW_PORTAL_TIMES: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /**
- * FC-37 (`tests/fluxos-completos/37-checkout-da-festa.spec.ts`): o ponto de
+ * FC-38 (`tests/fluxos-completos/38-checkout-da-festa.spec.ts`): o ponto de
  * partida do encadeamento. O add-on de IA e a "Voz do cliente" ligados ANTES de
  * qualquer avaliação (o handler do Feedback só grava com os dois); 3 festas de
  * hoje do 13.10 (retornável, brinquedo locado com regra, líder e colega
  * confirmados no Portal), a terceira com as 3 sugestões da IA gravadas (o
  * simulador de IA não devolve itens de checkout) e o "Checkout da festa com IA"
- * ligado depois dela, pelo mesmo motivo do 6.15; e 1 festa futura com o checkout
+ * ligado depois dela, pelo mesmo motivo do 6.21; e 1 festa futura com o checkout
  * ainda não aberto, a "próxima festa" que traz o item levado ao modelo.
  */
 export async function fullFlowCheckoutParties(lot: Lot): Promise<{
@@ -391,11 +391,11 @@ export async function fullFlowCheckoutParties(lot: Lot): Promise<{
 }> {
   await feature(lot, 'feature_ai');
   await voiceOfClientCard(lot);
-  const today = await todayCheckoutParties(lot, FULL_FLOW_PORTAL_TIMES, 'FC37', (i) => `FC-37, festa ${i + 1} de hoje`);
+  const today = await todayCheckoutParties(lot, FULL_FLOW_PORTAL_TIMES, 'FC38', (i) => `FC-38, festa ${i + 1} de hoje`);
   const withAi = today.parties[today.parties.length - 1]!;
   await openCheckout(lot, withAi.id);
   seedCheckoutAiSuggestionsDirect(withAi.id, CHECKOUT_AI_SUGGESTIONS, 120);
   await checkoutAiCard(lot);
-  const [next] = await checkoutParties(lot, 1, 160, 'FC37');
+  const [next] = await checkoutParties(lot, 1, 160, 'FC38');
   return { today, withAi, next: next!.party };
 }

@@ -315,7 +315,7 @@ async function noteHandoverTermRentals(lot: Lot): Promise<void> {
   }
 }
 
-/** FC-37: o checkout da festa, do Portal à revisão do gestor e à Voz do cliente. */
+/** FC-38: o checkout da festa, do Portal à revisão do gestor e à Voz do cliente. */
 async function noteFullFlowCheckout(lot: Lot): Promise<void> {
   await noteRoleUsers(lot);
   const { today, withAi, next } = await fullFlowCheckoutParties(lot);
@@ -543,7 +543,7 @@ export const fullFlowSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: 'FC-37',
+    flow: 'FC-38',
     summary: 'Checkout da festa ligado, com os seis itens sugeridos, o obrigatório "Recolher o lixo da festa" e a regra "Esvaziar o tobogã e enrolar a lona" no brinquedo locado; o add-on de IA, a "Voz do cliente" e o "Checkout da festa com IA" ligados na Central de IA; 3 festas de hoje, cada uma levando um produto retornável e um tobogã locado, com o líder e um colega confirmados com acesso ao Portal (e um escalado sem responder e um que recusou), a terceira já com 3 sugestões da IA esperando o líder; 1 festa futura com o checkout ainda não aberto; e os logins de Administrador, Gestor e Financeiro.',
     run: noteFullFlowCheckout,
   },

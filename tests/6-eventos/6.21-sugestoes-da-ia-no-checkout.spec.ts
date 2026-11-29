@@ -24,8 +24,8 @@ import { RoleSession, loginAsRole, openSessionPage, setupAcceptedEvent } from '.
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 6.15 — Sugestões da IA no checkout da festa
- * Diagrama: docs/fluxos/negocio-6.15-sugestoes-da-ia-no-checkout.mmd
+ * Fluxo: 6.21 — Sugestões da IA no checkout da festa
+ * Diagrama: docs/fluxos/negocio-6.21-sugestoes-da-ia-no-checkout.mmd
  * Plano: docs/implementar/PLANO-CHECKOUT-DA-FESTA.md §7 (CK-E) itens 2, 4 e 5,
  * R-E1, R-E2, R-E5, R-E7, decisões 2 e 23; registro e2e E16 e E17 (a parte do
  * admin; a do Portal está no `13.10`).
@@ -54,7 +54,7 @@ interface Party {
   marker: string;
 }
 
-/** Festa com um retornável numa atividade, com o checkout ligado na empresa (molde do `6.14`). */
+/** Festa com um retornável numa atividade, com o checkout ligado na empresa (molde do `6.20`). */
 async function setupCheckoutParty(api: APIRequestContext): Promise<Party> {
   const s = uniqueSuffix();
   const product = await apiCreateProduct(api, { name: `Cadeira infantil ${s}`, isReusable: true });
@@ -115,7 +115,7 @@ async function waitForSuggestions(api: APIRequestContext, eventId: string, count
 
 const snapshot = (c: EventCheckout) => c.items.map((i) => `${i.id}|${i.status}`).sort();
 
-test.describe('Fluxo 6.15 — Sugestões da IA no checkout da festa', () => {
+test.describe('Fluxo 6.21 — Sugestões da IA no checkout da festa', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

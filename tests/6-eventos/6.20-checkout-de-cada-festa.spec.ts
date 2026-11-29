@@ -38,8 +38,8 @@ import { RoleSession, loginAsRole, openSessionPage, setupAcceptedEvent } from '.
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 6.14 — Checkout de cada festa (aba Checkout do evento)
- * Diagrama: docs/fluxos/negocio-6.14-checkout-de-cada-festa.mmd
+ * Fluxo: 6.20 — Checkout de cada festa (aba Checkout do evento)
+ * Diagrama: docs/fluxos/negocio-6.20-checkout-de-cada-festa.mmd
  * Plano: docs/implementar/PLANO-CHECKOUT-DA-FESTA.md §2 "Geração e recálculo", §4 (CK-B) R1 a R4,
  * decisões 15, 16, 18 e 21; registro e2e E7, E8 (o checkout) e E10.
  *
@@ -77,7 +77,7 @@ function itemByTitle(checkout: EventCheckout, title: string): EventCheckoutItem 
   return checkout.items.find((i) => i.title === title);
 }
 
-test.describe('Fluxo 6.14 — Checkout de cada festa', () => {
+test.describe('Fluxo 6.20 — Checkout de cada festa', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

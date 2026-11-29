@@ -22,8 +22,8 @@ import { RoleSession, loginAsRole, openSessionPage, setupAcceptedEvent, setupPor
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 6.13 — Revisão do checkout pelo gestor
- * Diagrama: docs/fluxos/negocio-6.13-revisao-do-checkout.mmd
+ * Fluxo: 6.19 — Revisão do checkout pelo gestor
+ * Diagrama: docs/fluxos/negocio-6.19-revisao-do-checkout.mmd
  * Plano: docs/implementar/PLANO-CHECKOUT-DA-FESTA.md §6 (CK-D) itens 2 a 7 e
  * "Testes" › ciclo diário, permissão e cross-tenant; decisões 11 e 22;
  * registro e2e E13 e E14.
@@ -75,7 +75,7 @@ async function setupConcludedParty(api: APIRequestContext): Promise<{ eventId: s
   return { eventId, manualId: manual!.id, manualTitle };
 }
 
-test.describe('Fluxo 6.13 — Revisão do checkout pelo gestor', () => {
+test.describe('Fluxo 6.19 — Revisão do checkout pelo gestor', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

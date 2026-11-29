@@ -22,7 +22,7 @@ const PG_DATABASE = process.env.PG_DATABASE ?? 'adminbackend';
 /**
  * [ALERTA] No Windows o `psql.exe` recebe o `-c` na página de código ANSI, e o
  * texto acentuado chegava ao banco como byte inválido em UTF-8 (`sequência de
- * bytes é inválida para codificação "UTF8"`; massa 6.15, 2026-11-29). SQL com
+ * bytes é inválida para codificação "UTF8"`; massa 6.21, 2026-11-29). SQL com
  * caractere fora do ASCII vai pela entrada padrão, em UTF-8, numa transação só
  * e parando no primeiro erro, como o `-c` faz; o resto segue pelo `-c`. Pela
  * entrada padrão sai o resultado de cada comando, não só o do último: com
@@ -115,6 +115,27 @@ export function disableFeatureFlagDirect(tenantId: string, entitlementKey: strin
     UPDATE "AddonActivations"
        SET "IsActive" = false, "UpdatedAt" = now()
      WHERE "TenantId" = '${safeTenant}' AND lower("EntitlementKey") = '${safeKey}';
+  `);
+}
+
+/**
+ * Desliga a chave mesmo quando o PLANO a inclui (o trial traz parte dos
+ * add-ons): desativa as ativações da chave e grava uma ativação com
+ * `ValueBool = false`, que vence o plano (`EntitlementService`: add-on ativo
+ * sobrescreve). O `disableFeatureFlagDirect` só desfaz o que o
+ * `enableFeatureFlagDirect` ligou.
+ */
+export function forceFeatureFlagOffDirect(tenantId: string, entitlementKey: string): void {
+  disableFeatureFlagDirect(tenantId, entitlementKey);
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeKey = entitlementKey.replace(/'/g, "''").toLowerCase();
+  execSql(`
+    INSERT INTO "AddonActivations"
+      ("Id", "TenantId", "AddonCode", "EntitlementKey", "Type", "ValueBool",
+       "IsActive", "ActivatedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      (gen_random_uuid(), '${safeTenant}', 'e2e_test_off', '${safeKey}', 'Bool', false,
+       true, now(), now(), now(), false);
   `);
 }
 
@@ -604,6 +625,112 @@ export function backdateEventCreatedAtDirect(eventId: string, minutes: number): 
 }
 
 /**
+ * Troca o local do evento direto no banco, sem passar pela trava do contrato
+ * assinado (a tela e o `PATCH` não mudam o local da festa com contrato
+ * formalizado). É a "festa que mudou depois da proposta" do 9.13, como a massa.
+ */
+export function setEventLocationDirect(eventId: string, location: string): void {
+  const safeId = eventId.replace(/'/g, "''");
+  execSql(`UPDATE "Events" SET "Location" = ${unicodeSqlLiteral(location)} WHERE "Id" = '${safeId}';`);
+}
+
+/**
+ * Literal de texto do Postgres so com ASCII na linha de comando (`U&'...'`, cada
+ * caractere fora do ASCII como `\XXXX` ou `\+XXXXXX`). O `psql.exe` recebe o `-c`
+ * na pagina de codigo ANSI do Windows: "Chácara" cru chega como byte invalido em
+ * UTF-8 e o UPDATE falha (a massa do 9.11 e do 9.13 caiu nisso, 2026-11-26).
+ *
+ * [NOTA] Desde 2026-11-29 o `execSql` manda o SQL com caractere fora do ASCII
+ * pela entrada padrão, em UTF-8; este literal continua valendo (sai só em
+ * ASCII, então segue pelo `-c`) e os dois caminhos convivem.
+ */
+export function unicodeSqlLiteral(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === "'") out += "''";
+    else if (ch === '\\') out += '\\\\';
+    else if (code < 0x80) out += ch;
+    else if (code <= 0xffff) out += '\\' + code.toString(16).padStart(4, '0');
+    else out += '\\+' + code.toString(16).padStart(6, '0');
+  }
+  return `U&'${out}'`;
+}
+
+/**
+ * Mensagens do outbox da formalização de um aditivo (AD-D): status e quantas
+ * vezes foram tentadas. Filtra pelo id do aditivo no payload.
+ */
+export function addendumFormalizedOutboxDirect(
+  tenantId: string,
+  addendumId: string,
+): Array<{ id: string; status: string; attempts: number }> {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeAddendum = addendumId.replace(/'/g, "''").toLowerCase();
+  const out = execSql(`
+    SELECT "Id" || '|' || "Status" || '|' || "Attempts" FROM "OutboxMessages"
+     WHERE "TenantId" = '${safeTenant}'
+       AND "MessageType" LIKE '%ContractAddendumFormalized%'
+       AND lower("Payload") LIKE '%${safeAddendum}%'
+     ORDER BY "CreatedAt";`);
+  return out
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [id, status, attempts] = line.split('|');
+      return { id: id!, status: status!, attempts: Number(attempts) };
+    });
+}
+
+/**
+ * Reentrega a mensagem do outbox (o que um retry do publicador faria): volta
+ * para `Pending`, sem claim e sem `PublishedAt`. O consumidor deduplica por
+ * `(MessageId, ConsumerName)`, então a segunda entrega não pode aplicar de novo.
+ */
+export function redeliverOutboxMessageDirect(outboxMessageId: string): void {
+  const safeId = outboxMessageId.replace(/'/g, "''");
+  execSql(`
+    UPDATE "OutboxMessages"
+       SET "Status" = 'Pending', "PublishedAt" = NULL, "NextRetryAt" = NULL,
+           "ClaimedBy" = NULL, "ClaimedAt" = NULL
+     WHERE "Id" = '${safeId}';`);
+}
+
+/**
+ * Link de aceite do aditivo vencido sem esperar a validade (Etapa 290, A23): a
+ * validade é de até 15 dias, e só o `AddendumExpiryWorker` passa o aditivo a
+ * `Expired`. O spec põe o `ExpiresAt` no passado e pede "rodar agora".
+ */
+export function expireAddendumLinkDirect(addendumId: string): void {
+  const safeId = addendumId.replace(/'/g, "''");
+  execSql(`UPDATE "ContractAddendums" SET "ExpiresAt" = now() - interval '1 hour' WHERE "Id" = '${safeId}';`);
+}
+
+/**
+ * Documentos gravados para um aditivo (`DocumentFiles.AddendumId`, que o DTO
+ * de documento não expõe): tipo e nome original, na ordem do upload.
+ */
+export function addendumDocumentFilesDirect(addendumId: string): Array<{ documentType: string; originalFilename: string }> {
+  const safeId = addendumId.replace(/'/g, "''");
+  const out = execSql(`
+    SELECT "DocumentType" || '|' || coalesce("OriginalFilename", '') FROM "DocumentFiles"
+     WHERE "AddendumId" = '${safeId}' ORDER BY "UploadedAt";`);
+  return out
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [documentType, originalFilename] = line.split('|');
+      return { documentType: documentType!, originalFilename: originalFilename ?? '' };
+    });
+}
+
+/** Status de um envelope de assinatura digital pela chave do provedor (o `GET` do aditivo só traz o mais novo). */
+export function signatureEnvelopeStatusDirect(providerDocumentKey: string): string {
+  const safeKey = providerDocumentKey.replace(/'/g, "''");
+  return execSql(`SELECT "Status" FROM "DigitalSignatureEnvelopes" WHERE "ProviderDocumentKey" = '${safeKey}';`);
+}
+
+/**
  * Formulário pós-aceite respondido com "festa ao ar livre e descoberta". O
  * `PATCH /api/events/{id}/form-data` devolve 409 na PRIMEIRA gravação do
  * formulário (achado do e2e de 2026-10-04: o AppService faz `AddAsync` e depois
@@ -761,7 +888,7 @@ function eventCheckoutIdDirect(eventId: string): string {
 }
 
 /**
- * Sugestões da IA gravadas no checkout já aberto da festa (Etapa 297, 6.15):
+ * Sugestões da IA gravadas no checkout já aberto da festa (Etapa 297, 6.21):
  * `Suggested`, origem `Ai`, sem chave, não obrigatórias, com o motivo, como o
  * `EventCheckout.AddAiSuggestions` grava, e `LastAiSuggestedAt` de
  * `suggestedMinutesAgo` minutos atrás (o cooldown de 1 hora do "Sugerir de
@@ -798,7 +925,7 @@ export function seedCheckoutAiSuggestionsDirect(
 
 /**
  * Recua o `LastAiSuggestedAt` do checkout da festa para `minutesAgo` minutos
- * antes do `now()` do banco, que é o relógio do back (Etapa 297, 6.15): a stack
+ * antes do `now()` do banco, que é o relógio do back (Etapa 297, 6.21): a stack
  * do e2e não tem relógio controlável, e o "Sugerir de novo" depois de 1 hora
  * (R-E5) precisa do cooldown vencido sem esperar.
  */
@@ -814,7 +941,7 @@ export function backdateCheckoutAiSuggestedAtDirect(eventId: string, minutesAgo:
 
 /**
  * Completa o checkout aberto da festa com itens manuais pendentes até `total`
- * itens vivos (Etapa 297, 6.15: o teto de 60 do "Sugerir de novo"). Montar 60
+ * itens vivos (Etapa 297, 6.21: o teto de 60 do "Sugerir de novo"). Montar 60
  * itens pela tela ou pela API custaria dezenas de chamadas sem provar nada.
  */
 export function fillCheckoutItemsDirect(eventId: string, total: number): void {
@@ -834,6 +961,46 @@ export function fillCheckoutItemsDirect(eventId: string, total: number): void {
      ))::int) AS n
      WHERE c."Id" = '${checkoutId}';
   `);
+}
+
+/**
+ * Link público do orçamento vencido agora. A validade real é a do envio
+ * (`Budget:PublicLinkValidityDays`); o aceite não a renova (PLANO-HISTORICO-DO-EVENTO
+ * §8 item 2 regra 3), então o "link vencido" se reproduz movendo o prazo.
+ */
+export function expireBudgetPublicLinkDirect(budgetId: string): void {
+  const safeId = budgetId.replace(/'/g, "''");
+  execSql(
+    `UPDATE "Budgets" SET "PublicTokenExpiresAt" = now() - interval '1 minute' WHERE "Id" = '${safeId}';`,
+  );
+}
+
+/**
+ * Vencimento da parcela movido sem passar pelo plano. Criar a parcela já
+ * vencida não reproduz o "venceu ontem": o `CreateAsync` do plano recalcula o
+ * status na hora e ela nasce `Overdue`, que a varredura do ciclo diário
+ * (`Pending`/`PartiallyPaid`) não lê. No uso real a parcela nasce antes do
+ * vencimento e fica `Pending` até alguém pagar; aqui ela nasce no futuro e a
+ * data volta para o passado, com o status intocado.
+ */
+export function setInstallmentDueDateDirect(installmentId: string, isoDate: string): void {
+  const safeId = installmentId.replace(/'/g, "''");
+  const safeDate = isoDate.replace(/'/g, "''");
+  execSql(`UPDATE "EventInstallments" SET "DueDate" = '${safeDate}' WHERE "Id" = '${safeId}';`);
+}
+
+/**
+ * Prazo de confirmação da escala vencido agora: a confirmação automática
+ * (`POST /api/events/collaborators/auto-confirm`) só pega a escala `Pending`
+ * com o prazo no passado, e a festa não nasce com o prazo vencido.
+ */
+export function expireCollaboratorConfirmationDeadlineDirect(eventId: string, collaboratorId: string): void {
+  const safeEvent = eventId.replace(/'/g, "''");
+  const safeCollaborator = collaboratorId.replace(/'/g, "''");
+  execSql(
+    `UPDATE "EventCollaborators" SET "ConfirmationDeadline" = now() - interval '1 hour' ` +
+      `WHERE "EventId" = '${safeEvent}' AND "CollaboratorId" = '${safeCollaborator}';`,
+  );
 }
 
 /**
