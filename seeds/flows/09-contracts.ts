@@ -538,8 +538,11 @@ async function noteAddendumReversals(lot: Lot): Promise<void> {
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-/** Nome do `DayOfWeek` de uma data local (`yyyy-MM-dd`), para a regra de recorrência do orçamento. */
-function dayOfWeekName(date: string): string {
+/**
+ * Nome do `DayOfWeek` de uma data local (`yyyy-MM-dd`), para a regra de recorrência do orçamento.
+ * Exportado na Etapa 305: a massa do 13.11 também monta série.
+ */
+export function dayOfWeekName(date: string): string {
   return DAY_NAMES[new Date(`${date}T12:00:00Z`).getUTCDay()]!;
 }
 

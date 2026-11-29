@@ -98,6 +98,7 @@ export async function apiCreateActivity(
   api: APIRequestContext,
   overrides: Partial<ReturnType<typeof fakeActivity>> & {
     activityProducts?: ActivityProductInput[];
+    filledByRepertoire?: boolean;
   } & ActivityRainInput = {},
 ): Promise<CreatedEntity & { name: string }> {
   const fake = { ...fakeActivity(), ...overrides };
@@ -118,6 +119,8 @@ export async function apiCreateActivity(
       indoorSuitability: overrides.indoorSuitability ?? 'NotInformed',
       minSquareMetersPerChild: overrides.minSquareMetersPerChild ?? null,
       rainSubstituteActivityIds: overrides.rainSubstituteActivityIds ?? [],
+      // Etapa 299: obrigatório no POST (NotNull no validator); sem ele, 400.
+      filledByRepertoire: overrides.filledByRepertoire ?? false,
     },
   });
   await expectOk(res, 'apiCreateActivity');

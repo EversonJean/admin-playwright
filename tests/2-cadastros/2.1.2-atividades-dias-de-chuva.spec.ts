@@ -31,6 +31,7 @@ interface ActivityDetail {
   indoorSuitability: string;
   minSquareMetersPerChild: number | null;
   rainSubstitutes: Array<{ substituteActivityId: string }> | null;
+  filledByRepertoire: boolean;
 }
 
 async function getActivity(api: APIRequestContext, id: string): Promise<ActivityDetail> {
@@ -66,6 +67,7 @@ async function putSubstitutes(
       indoorSuitability: detail.indoorSuitability,
       minSquareMetersPerChild: detail.minSquareMetersPerChild,
       rainSubstituteActivityIds,
+      filledByRepertoire: detail.filledByRepertoire,
     },
   });
 }

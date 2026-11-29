@@ -869,6 +869,33 @@ export function userIdByEmailDirect(email: string): string {
 }
 
 /**
+ * Recua o `CreatedAt` dos avisos de uma festa com os títulos dados, para o
+ * teste andar além da janela de dedupe sem esperar o relógio (o aviso
+ * "Repertório para avaliar" é um por gestor e festa a cada 20 h, PLANO-
+ * REPERTORIO-DA-FESTA §5). Pelo título, que é texto; o `Type` é o enum do back.
+ */
+export function backdateEventNotificationsDirect(eventId: string, titles: string[], hours: number): void {
+  const safeId = eventId.replace(/'/g, "''");
+  const list = titles.map((t) => unicodeSqlLiteral(t)).join(', ');
+  execSql(`
+    UPDATE "Notifications"
+       SET "CreatedAt" = "CreatedAt" - interval '${Math.trunc(hours)} hours'
+     WHERE "ContextEntityId" = '${safeId}' AND "Title" IN (${list});
+  `);
+}
+
+/** Quantos avisos o usuário tem sobre a festa (o colaborador inativo não loga para ler o sino). */
+export function countUserEventNotificationsDirect(userId: string, eventId: string): number {
+  const safeUser = userId.replace(/'/g, "''");
+  const safeEvent = eventId.replace(/'/g, "''");
+  return Number(
+    execSql(
+      `SELECT count(*) FROM "Notifications" WHERE "RecipientUserId" = '${safeUser}' AND "ContextEntityId" = '${safeEvent}';`,
+    ),
+  );
+}
+
+/**
  * Troca o papel do usuário e gira o `SecurityStamp`, como faria a troca de papel
  * de uma tela que ainda não existe: o access token aberto morre no próximo
  * request (depois que o cache de estado do token é esquecido) e o refresh emite
