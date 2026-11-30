@@ -1,6 +1,9 @@
-import { acceptedEvents, expenses, noteBudgets, noteEvents, paidEvents, sentBudgets } from '../lib/builders';
+import { acceptedEvents, expenses, noteBudgets, noteEvents, paidEvents, roleUsers, sentBudgets } from '../lib/builders';
+import { ON_SITE_SEEDED_COMMENT, ON_SITE_SEEDED_RATING, onSiteRatingParties } from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
+import { noteRoleUsers } from '../lib/notes';
+import { brDate } from '../lib/random';
 
 /** Movimento de um mês típico: festas a receber, festas quitadas, orçamentos em aberto e despesas. */
 async function noteMonth(lot: Lot): Promise<void> {
@@ -9,6 +12,27 @@ async function noteMonth(lot: Lot): Promise<void> {
   noteEvents(lot, 'aceita, a receber', events, (_, i) => lines[i]!);
   (await paidEvents(lot)).forEach((e, i) => lot.note(`Festa ${i + 1} (quitada)`, `Cliente ${e.clientName} · pago R$ ${e.total.toFixed(2).replace('.', ',')}`));
   noteBudgets(lot, 'enviado, em aberto', await sentBudgets(lot, 45));
+}
+
+/**
+ * Etapa 298 (12.3): a avaliação do cliente no checkout chegando à Voz do
+ * cliente. Festas e logins em `lib/checkout.ts` (`onSiteRatingParties`).
+ */
+async function noteOnSiteRatings(lot: Lot): Promise<void> {
+  await noteRoleUsers(lot);
+  const { pending, rated, today } = await onSiteRatingParties(lot);
+  pending.forEach((e, i) =>
+    lot.note(`Festa ${i + 1} (avaliação pendente)`, `Cliente ${e.clientName} · ${brDate(e.eventDate)} · ${e.venue} · aba "Checkout" com "Avaliação do cliente" pendente`),
+  );
+  lot.note(
+    `Festa ${pending.length + 1} (já avaliada)`,
+    `Cliente ${rated.clientName} · ${brDate(rated.eventDate)} · ${rated.venue} · "Avaliação do cliente" feita com ${ON_SITE_SEEDED_RATING} estrelas e o comentário "${ON_SITE_SEEDED_COMMENT}": na Voz do cliente, "Retornos" com o filtro "No local" mostra ${ON_SITE_SEEDED_RATING}/5`,
+  );
+  today.parties.forEach((e, i) =>
+    lot.note('Festa de hoje (Portal)', `Cliente ${e.clientName} · ${e.venue} · ${today.lines[i]} · "Avaliação do cliente" pendente no card "Checkout da festa" do Portal`),
+  );
+  lot.note('Voz do cliente', 'ligada em Configurações → Central de IA (desligue lá para o caso da Voz do cliente desligada); menu "Voz do cliente"');
+  lot.note('Plano sem IA', 'esta empresa tem o add-on de IA; para a empresa sem ele, carregue um lote só do 6.20 (npm run seed -- 6.20)');
 }
 
 export const dashboardSeeds: FlowSeed[] = [
@@ -21,5 +45,23 @@ export const dashboardSeeds: FlowSeed[] = [
     flow: '12.2',
     summary: '3 festas aceitas a receber (cada uma com despesa), 3 festas quitadas, 3 orçamentos enviados em aberto e 3 despesas da empresa no mês, para os relatórios terem o que somar.',
     run: noteMonth,
+  },
+  {
+    flow: '12.3',
+    summary: '5 festas numa empresa com o checkout ligado, o add-on de IA e a "Voz do cliente" ligada na Central de IA: 3 com a "Avaliação do cliente" pendente na aba "Checkout", 1 já avaliada com 4 estrelas e comentário (o retorno "No local" aparece na Voz do cliente logo depois da carga, para refazer a avaliação ou voltá-la a pendente) e 1 festa de hoje com o líder e um colega confirmados com acesso ao Portal; e os logins de Administrador, Gestor e Financeiro.',
+    run: noteOnSiteRatings,
+  },
+  {
+    flow: '12.4',
+    summary: '3 festas aceitas pelo link do cliente e 3 festas quitadas pelo Dono, todas movimentadas na hora da carga, e os logins de Administrador, Gestor e Financeiro, para o card "Últimas atividades" do Início aparecer para quem não fez o movimento (vale por 24 horas).',
+    run: async (lot) => {
+      // Etapa 319 — o card mostra o que OUTRA pessoa fez nas últimas 24 h: o
+      // movimento é do Dono e do cliente, e quem testa entra com outro perfil.
+      await roleUsers(lot);
+      noteEvents(lot, 'aceita pelo cliente, movimentada agora', await acceptedEvents(lot, 20));
+      (await paidEvents(lot)).forEach((e, i) =>
+        lot.note(`Festa quitada ${i + 1} (pagamento registrado agora pelo Dono)`, `Cliente ${e.clientName} · pago R$ ${e.total.toFixed(2).replace('.', ',')}`),
+      );
+    },
   },
 ];

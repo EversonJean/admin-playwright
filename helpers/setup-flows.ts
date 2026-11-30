@@ -78,6 +78,8 @@ export async function setupAcceptedEvent(
   atividadeId: string;
   orcamentoId: string;
   budgetTotal: number;
+  /** Token cru do link público do orçamento (o cliente reabre o link aceito: 5.3 CF-04). */
+  publicToken: string;
 }> {
   const clienteId = opts.clientId ?? (await apiCreateClient(api)).id;
   const activityIds = opts.activityIds ?? [(await apiCreateActivity(api)).id];
@@ -115,6 +117,7 @@ export async function setupAcceptedEvent(
       atividadeId: activityIds[0]!,
       orcamentoId: orcamento.id,
       budgetTotal: (orcamento as unknown as { total?: number }).total ?? 0,
+      publicToken: token,
     };
   } finally {
     await publicApi.dispose();
@@ -129,8 +132,15 @@ export async function setupAcceptedEvent(
 export async function setupPaidEvent(
   api: APIRequestContext,
   opts: Parameters<typeof setupAcceptedEvent>[1] = {},
-): Promise<{ eventId: string; clienteId: string; installmentId: string; total: number }> {
-  const { eventId, clienteId } = await setupAcceptedEvent(api, opts);
+): Promise<{
+  eventId: string;
+  clienteId: string;
+  installmentId: string;
+  total: number;
+  orcamentoId: string;
+  publicToken: string;
+}> {
+  const { eventId, clienteId, orcamentoId, publicToken } = await setupAcceptedEvent(api, opts);
   const { eventTotal } = await apiGetPaymentSummary(api, eventId);
   const due = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
   const plan = await apiCreatePaymentPlan(api, eventId, [
@@ -138,7 +148,7 @@ export async function setupPaidEvent(
   ]);
   const installmentId = plan.installments[0]!.id;
   await apiRegisterPayment(api, eventId, { amount: eventTotal, method: 'Pix', installmentId });
-  return { eventId, clienteId, installmentId, total: eventTotal };
+  return { eventId, clienteId, installmentId, total: eventTotal, orcamentoId, publicToken };
 }
 
 /**

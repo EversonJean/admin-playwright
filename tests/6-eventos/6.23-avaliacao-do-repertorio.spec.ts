@@ -33,11 +33,11 @@ import { loginPortalCollaborator, openSessionPage } from '../../helpers/setup-fl
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 6.13 — Avaliação do repertório pelo gestor
- * Diagrama: docs/fluxos/negocio-6.13-avaliacao-do-repertorio.mmd
+ * Fluxo: 6.23 — Avaliação do repertório pelo gestor
+ * Diagrama: docs/fluxos/negocio-6.23-avaliacao-do-repertorio.mmd
  * Plano: docs/implementar/PLANO-REPERTORIO-DA-FESTA.md §5 (RP-C, Etapa 301),
  * regras 4 e 5, decisão 5 e a tabela de avisos. Registro e2e: E18 e E22; o E18
- * fecha o E1 com o 13.10 (o gestor aprova o que o líder definiu).
+ * fecha o E1 com o 13.11 (o gestor aprova o que o líder definiu).
  *
  * Avisos: o "Repertório para avaliar" / "Repertório mudou depois de aprovado" é
  * um por gestor e festa a cada 20 h (§5, tabela de avisos). Para provar o
@@ -53,7 +53,7 @@ import { snack } from '../../helpers/ui';
 
 const REVIEW_TITLES = ['Repertório para avaliar', 'Repertório mudou depois de aprovado'];
 
-test.describe('Fluxo 6.13 — Avaliação do repertório pelo gestor', () => {
+test.describe('Fluxo 6.23 — Avaliação do repertório pelo gestor', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

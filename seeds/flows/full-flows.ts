@@ -36,6 +36,12 @@ import {
   sentBudgets,
   splitInThree,
 } from '../lib/builders';
+import {
+  CHECKOUT_AI_SUGGESTIONS,
+  CHECKOUT_MANDATORY_ITEM,
+  fullFlowCheckoutParties,
+  PORTAL_CHECKOUT_RULE_TITLE,
+} from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 import {
@@ -309,6 +315,28 @@ async function noteHandoverTermRentals(lot: Lot): Promise<void> {
   }
 }
 
+/** FC-38: o checkout da festa, do Portal à revisão do gestor e à Voz do cliente. */
+async function noteFullFlowCheckout(lot: Lot): Promise<void> {
+  await noteRoleUsers(lot);
+  const { today, withAi, next } = await fullFlowCheckoutParties(lot);
+  const suggestions = CHECKOUT_AI_SUGGESTIONS.map((s) => `"${s.title}"`).join(', ');
+  today.parties.forEach((e, i) =>
+    lot.note(
+      `Festa ${i + 1} de hoje (Portal)`,
+      `Cliente ${e.clientName} · ${e.venue} · ${today.lines[i]} · ${
+        e.id === withAi.id ? `3 sugestões da IA no card "Checkout da festa": ${suggestions}` : 'card "Checkout da festa" ainda não aberto'
+      }`,
+    ),
+  );
+  lot.note(
+    'Próxima festa (checkout não aberto)',
+    `Cliente ${next.clientName} · ${brDate(next.eventDate)} · ${next.venue} · abra a aba "Checkout" só depois da revisão: o item levado ao modelo aparece nela`,
+  );
+  lot.note('Checkout da festa', `ligado · seis itens sugeridos + "${CHECKOUT_MANDATORY_ITEM}" (obrigatório) · regra "${PORTAL_CHECKOUT_RULE_TITLE}" no tobogã locado`);
+  lot.note('Voz do cliente', 'ligada em Configurações → Central de IA; menu "Voz do cliente", aba "Retornos", filtro "No local"');
+  lot.note('Plano sem IA', 'esta empresa tem o add-on de IA; para o checkout sem sugestões, carregue um lote só do 13.10 (npm run seed -- 13.10)');
+}
+
 export const fullFlowSeeds: FlowSeed[] = [
   {
     flow: 'FC-00',
@@ -513,5 +541,10 @@ export const fullFlowSeeds: FlowSeed[] = [
       for (let i = 1; i <= 3; i++) lot.note(`Ficha ${i} para digitar (CNPJ)`, randomCnpj(lot.rng));
       noteCompany(lot);
     },
+  },
+  {
+    flow: 'FC-38',
+    summary: 'Checkout da festa ligado, com os seis itens sugeridos, o obrigatório "Recolher o lixo da festa" e a regra "Esvaziar o tobogã e enrolar a lona" no brinquedo locado; o add-on de IA, a "Voz do cliente" e o "Checkout da festa com IA" ligados na Central de IA; 3 festas de hoje, cada uma levando um produto retornável e um tobogã locado, com o líder e um colega confirmados com acesso ao Portal (e um escalado sem responder e um que recusou), a terceira já com 3 sugestões da IA esperando o líder; 1 festa futura com o checkout ainda não aberto; e os logins de Administrador, Gestor e Financeiro.',
+    run: noteFullFlowCheckout,
   },
 ];

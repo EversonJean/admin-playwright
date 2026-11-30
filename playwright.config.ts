@@ -175,7 +175,8 @@ export default defineConfig({
           command: `npm start${ngServeArgs(FRONT_URL, '4200')}`,
           cwd: FRONT_PROJECT_PATH,
           url: FRONT_URL,
-          timeout: 180_000,
+          // Build frio do ng serve: ~141 s sozinho (2026-11-28); aqui compila junto com o back e o super-admin.
+          timeout: 300_000,
           reuseExistingServer: !process.env.CI,
         },
         {
@@ -183,7 +184,8 @@ export default defineConfig({
           command: `npm run start:super-admin${ngServeArgs(SUPER_ADMIN_URL, '4201')}`,
           cwd: FRONT_PROJECT_PATH,
           url: SUPER_ADMIN_URL,
-          timeout: 180_000,
+          // Build frio do ng serve: ~141 s sozinho (2026-11-28); aqui compila junto com o back e o front do tenant.
+          timeout: 300_000,
           reuseExistingServer: !process.env.CI,
         },
       ],

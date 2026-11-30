@@ -53,8 +53,8 @@ import { loginAsRole, loginPortalCollaborator, openSessionPage } from '../../hel
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 13.11 — Repertório no dia da festa e depois
- * Diagrama: docs/fluxos/negocio-13.11-repertorio-no-dia-da-festa.mmd
+ * Fluxo: 13.12 — Repertório no dia da festa e depois
+ * Diagrama: docs/fluxos/negocio-13.12-repertorio-no-dia-da-festa.mmd
  * Plano: docs/implementar/PLANO-REPERTORIO-DA-FESTA.md §9 (RP-G, Etapa 305),
  * decisões 24 e 25. Registro e2e: E41, E42, E43, E44 e E45; cobre também o E8
  * (com o E41 e o E42: o líder inicia no Portal e troca pela reserva; depois de
@@ -122,7 +122,7 @@ async function pollStatus(api: APIRequestContext, eventId: string, status: strin
     .toBe(status);
 }
 
-test.describe('Fluxo 13.11 — Repertório no dia da festa e depois', () => {
+test.describe('Fluxo 13.12 — Repertório no dia da festa e depois', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

@@ -10,7 +10,9 @@ import {
   apiFindOrCreateSkill,
 } from '../../helpers/api-entities';
 import {
+  apiAcceptPublicBudget,
   apiAssignCollaborator,
+  apiConfirmCollaborator,
   apiCreateBudget,
   apiCreatePaymentPlan,
   apiCreatePublicEvent,
@@ -18,7 +20,10 @@ import {
   apiCreateTicketType,
   apiGetPaymentSummary,
   apiIssueEventFormLink,
+  apiRegisterPayment,
   apiSendBudget,
+  createPublicApiContext,
+  extractTokenFromPublicUrl,
   setupCommunityEvent,
 } from '../../helpers/api-event-flow';
 import { createApiContext, signupAndConfirm } from '../../helpers/api-client';
@@ -321,6 +326,68 @@ export async function sentBudgets(lot: Lot, firstDay = 30): Promise<SentBudget[]
   return out;
 }
 
+export type AcceptedBudgetWithNews = SentBudget & { eventId: string; news: string; partnerSale: boolean };
+
+/** Quita a festa numa parcela única por Pix (o pagamento entra no resumo do cliente pelo valor). */
+async function payInFull(lot: Lot, eventId: string): Promise<number> {
+  const { eventTotal } = await apiGetPaymentSummary(lot.api, eventId);
+  const plan = await apiCreatePaymentPlan(lot.api, eventId, [
+    { order: 1, label: 'Parcela única', expectedAmount: eventTotal, dueDate: dayPlus(10) },
+  ]);
+  await apiRegisterPayment(lot.api, eventId, { amount: eventTotal, method: 'Pix', installmentId: plan.installments[0]!.id });
+  return eventTotal;
+}
+
+/**
+ * Etapa 319 — orçamentos ACEITOS pelo link do cliente, cada um com a festa e
+ * novidades para o bloco "Acompanhe seu evento" da página pública: só o aceite;
+ * o aceite e o pagamento; o aceite, o pagamento e uma pessoa da equipe
+ * confirmada; e uma venda via parceiro paga, cujo bloco não mostra o pagamento.
+ */
+export async function acceptedBudgetsWithNews(lot: Lot): Promise<AcceptedBudgetWithNews[]> {
+  const [team, salons, acts] = [await collaborators(lot), await partners(lot), await activities(lot)];
+  const direct = await sentBudgets(lot, 50);
+  const partnerDate = dayPlus(80 + lot.rng.int(0, 3));
+  const partnerVenue = lot.rng.pick(VENUES);
+  const partnerBudget = await apiCreateBudget(lot.api, {
+    clientId: salons[0]!.id,
+    activityIds: [acts[0]!.id],
+    eventDate: partnerDate,
+    childrenCount: 20,
+    eventLocation: partnerVenue,
+    partnerSale: { endCustomerName: randomPeople(lot.rng, lot.id, 1, 'familia')[0]!.name },
+  });
+  const partnerSent = await apiSendBudget(lot.api, partnerBudget.id);
+  const all: Array<SentBudget & { partnerSale: boolean }> = [
+    ...direct.map((b) => ({ ...b, partnerSale: false })),
+    { id: partnerBudget.id, clientName: salons[0]!.name, eventDate: partnerDate, venue: partnerVenue, activityName: acts[0]!.name, publicUrl: partnerSent.publicUrl, partnerSale: true },
+  ];
+
+  const publicApi = await createPublicApiContext();
+  const out: AcceptedBudgetWithNews[] = [];
+  try {
+    for (let i = 0; i < all.length; i++) {
+      const b = all[i]!;
+      const accepted = await apiAcceptPublicBudget(publicApi, extractTokenFromPublicUrl(b.publicUrl));
+      const news = ['proposta aceita'];
+      if (i >= 1) {
+        const paid = await payInFull(lot, accepted.eventId);
+        news.push(`pagamento de R$ ${paid.toFixed(2).replace('.', ',')} recebido por Pix${b.partnerSale ? ' (não aparece no bloco: venda via parceiro)' : ''}`);
+      }
+      if (i === 2) {
+        const member = team[0]!;
+        await apiAssignCollaborator(lot.api, accepted.eventId, member.id, { isLeader: true });
+        await apiConfirmCollaborator(lot.api, accepted.eventId, member.id);
+        news.push(`${member.name} escalado e confirmado`);
+      }
+      out.push({ ...b, eventId: accepted.eventId, news: news.join(', ') });
+    }
+  } finally {
+    await publicApi.dispose();
+  }
+  return out;
+}
+
 export function noteBudgets(lot: Lot, state: string, list: SeededBudget[]): void {
   list.forEach((b, i) => {
     const link = 'publicUrl' in b ? ` · link do cliente: ${(b as SentBudget).publicUrl}` : '';
@@ -351,6 +418,8 @@ export interface EventSlot {
   activity?: Named;
   /** Mantém a data pedida mesmo que outra festa do lote já a use (fim de semana da escalação). */
   fixedDate?: boolean;
+  /** Categoria do orçamento: a festa herda as tarefas do modelo dela no aceite. Omitida = sem categoria. */
+  eventCategoryId?: string;
 }
 
 /** Uma festa já ACEITA pelo cliente (orçamento enviado e aceito) em cada horário dado. */
@@ -371,6 +440,7 @@ export async function acceptedEventsAt(lot: Lot, slots: EventSlot[]): Promise<Se
         childrenCount: 10 + i * 5,
         eventLocation: venues[i]!,
         ...(slot.startTime ? { startTime: slot.startTime, endTime: slot.endTime } : {}),
+        ...(slot.eventCategoryId ? { eventCategoryId: slot.eventCategoryId } : {}),
       },
     });
     const summary = await apiGetPaymentSummary(lot.api, accepted.eventId);
@@ -421,6 +491,40 @@ export async function checklistEvents(lot: Lot): Promise<Array<SeededEvent & { p
   }
   const events = await acceptedEventsAt(lot, slots);
   return events.map((e, i) => ({ ...e, productName: prods[i]!.name }));
+}
+
+/** Tarefas do modelo da categoria `taskCategory`; `team` = a equipe vê e marca no Portal. */
+export const CATEGORY_TASKS: ReadonlyArray<{ title: string; team: boolean }> = [
+  { title: 'Confirmar o horário com o cliente', team: false },
+  { title: 'Separar o material', team: true },
+  { title: 'Montar a decoração', team: true },
+  { title: 'Conferir o bolo', team: false },
+];
+
+/** Uma categoria de festa com um modelo de tarefas: a festa aceita nela já nasce com as tarefas. */
+export function taskCategory(lot: Lot): Promise<Named> {
+  return lot.once('taskCategory', async () => {
+    const name = `Festa com tarefas ${lot.id}`;
+    const category = await apiCreateEventCategory(lot.api, { group: 'Festa', name });
+    for (let i = 0; i < CATEGORY_TASKS.length; i++) {
+      const task = CATEGORY_TASKS[i]!;
+      const res = await lot.api.post(`/api/event-categories/${category.id}/checklist-templates`, {
+        data: { title: task.title, description: null, sortOrder: i + 1, teamCanCheck: task.team },
+      });
+      await assertOk(res, 'criar tarefa do modelo');
+    }
+    return { id: category.id, name };
+  });
+}
+
+/** Três festas aceitas na categoria `taskCategory`, cada uma com as tarefas do modelo. */
+export async function taskEvents(lot: Lot, firstDay = 75): Promise<SeededEvent[]> {
+  const category = await taskCategory(lot);
+  const slots: EventSlot[] = Array.from({ length: RECORDS_PER_FLOW }, (_, i) => ({
+    date: dayPlus(firstDay + i * 7 + lot.rng.int(0, 3)),
+    eventCategoryId: category.id,
+  }));
+  return acceptedEventsAt(lot, slots);
 }
 
 export function noteEvents(lot: Lot, state: string, list: SeededEvent[], extra: (e: SeededEvent, i: number) => string = () => ''): void {

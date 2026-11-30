@@ -42,8 +42,8 @@ import { openSessionPage } from '../../helpers/setup-flows';
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 6.14 — Versão de chuva do repertório
- * Diagrama: docs/fluxos/negocio-6.14-repertorio-versao-de-chuva.mmd
+ * Fluxo: 6.24 — Versão de chuva do repertório
+ * Diagrama: docs/fluxos/negocio-6.24-repertorio-versao-de-chuva.mmd
  * Plano: docs/implementar/PLANO-REPERTORIO-DA-FESTA.md §7 (RP-E, Etapa 303),
  * decisão 9. Registro e2e: E31, E32, E33 e E34; cobre também o E5 (com o E31 e
  * o E32: a substituta de chuva da festa ao ar livre entra no grupo "Plano B
@@ -55,7 +55,7 @@ import { snack } from '../../helpers/ui';
  *
  * O ciclo diário do E33 é o `NotificationTriggerService`, disparado pelo
  * gatilho manual do tenant (`POST /api/notifications/trigger-overdue`, o mesmo
- * do 6.8 e do 6.13): no mesmo ciclo, o aviso de chuva do Plano B
+ * do 6.8 e do 6.23): no mesmo ciclo, o aviso de chuva do Plano B
  * (`RainPlanForecastReminderService`, que grava o `RainRiskNotifiedOn`) roda
  * ANTES do lembrete do repertório (`RepertoireReminderService`), que manda o
  * "Complete a versão de chuva". É o serviço que o `NotificationTriggerWorker`
@@ -133,7 +133,7 @@ async function pickGameAndSave(page: Page, game: CreatedGame): Promise<void> {
   await page.getByTestId('repertoire-item-save').click();
 }
 
-test.describe('Fluxo 6.14 — Versão de chuva do repertório', () => {
+test.describe('Fluxo 6.24 — Versão de chuva do repertório', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });
@@ -465,7 +465,7 @@ test.describe('Fluxo 6.14 — Versão de chuva do repertório', () => {
   // Não há como montar esse usuário de verdade: a permission vem da role global
   // `CollaboratorPortal` (tabela `RolePermissions`, sem tenant), em cache de 5 min
   // no `PermissionService`; tirá-la mudaria todos os usuários do Portal dos outros
-  // specs que rodam em paralelo (o mesmo motivo do E21 no 13.10). Coberto no back
+  // specs que rodam em paralelo (o mesmo motivo do E21 no 13.11). Coberto no back
   // por `PortalRepertoireEndpointTests.RainSubstitute_TheLeaderChoosesOneTheRecreatorSuggestsTheOtherAndWithoutWriteIs403`
   // e na tela por `portal-event-repertoire.spec.ts` ("without portal.repertoirewrite the tab shows without the button, and nothing opens").
   test.fixme('@flow E32: a Portal user without portal.repertoirewrite sees the rain tab without the button and gets 403 on the POST', async () => {});

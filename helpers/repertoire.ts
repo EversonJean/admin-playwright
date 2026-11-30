@@ -12,11 +12,11 @@ import { RoleSession, loginPortalCollaborator, setupAcceptedEvent } from './setu
 /**
  * Pré-condições e leituras dos specs do repertório da festa
  * (`docs/implementar/PLANO-REPERTORIO-DA-FESTA.md`, RP-B e RP-C, Etapas 300 e
- * 301): `tests/6-eventos/6.12`, `6.13` e `tests/13-portal-colaborador/13.10`;
- * e o material com o estoque (RP-D, Etapa 302): `tests/fluxos-completos/37`;
- * e a versão de chuva (RP-E, Etapa 303): `tests/6-eventos/6.14`;
- * e as sugestões pelo banco e pela IA (RP-F, Etapa 304): `tests/6-eventos/6.15`;
- * e o dia da festa e depois (RP-G, Etapa 305): `tests/13-portal-colaborador/13.11`.
+ * 301): `tests/6-eventos/6.22`, `6.23` e `tests/13-portal-colaborador/13.11`;
+ * e o material com o estoque (RP-D, Etapa 302): `tests/fluxos-completos/39`;
+ * e a versão de chuva (RP-E, Etapa 303): `tests/6-eventos/6.24`;
+ * e as sugestões pelo banco e pela IA (RP-F, Etapa 304): `tests/6-eventos/6.25`;
+ * e o dia da festa e depois (RP-G, Etapa 305): `tests/13-portal-colaborador/13.12`.
  * A forma dos corpos é a dos seeds (`seeds/flows/02-catalog.ts` e
  * `06-events.ts`), que montam a mesma massa para o teste manual.
  */
@@ -630,7 +630,7 @@ export function repertoireChangedOutboxDirect(
  * Espera a lista "o que levar" chegar ao estado pedido: ela só muda depois que
  * o handler do `RepertoireChangedIntegrationEvent` roda (Outbox). O GET que
  * sincroniza a lista vazia ao mesmo tempo que o handler volta 409
- * `Server.Conflict`, e na espera conta como "ainda não" (o 37 tem a mesma conta).
+ * `Server.Conflict`, e na espera conta como "ainda não" (o 39 tem a mesma conta).
  */
 export async function pollRepertoireChecklist(
   api: APIRequestContext,
@@ -839,7 +839,7 @@ const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
 
 /**
  * Série semanal de duas ocorrências com os blocos (o aceite recorrente cria as
- * duas); devolve a série e os ids na ordem das datas (molde do seed 13.11).
+ * duas); devolve a série e os ids na ordem das datas (molde do seed 13.12).
  */
 export async function setupRepertoireSeries(
   api: APIRequestContext,

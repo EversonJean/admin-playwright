@@ -31,11 +31,11 @@ import { loginAsRole, openSessionPage, portalDeclineEvent } from '../../helpers/
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 13.10 — Repertório da festa no Portal
- * Diagrama: docs/fluxos/negocio-13.10-repertorio-no-portal.mmd
+ * Fluxo: 13.11 — Repertório da festa no Portal
+ * Diagrama: docs/fluxos/negocio-13.11-repertorio-no-portal.mmd
  * Plano: docs/implementar/PLANO-REPERTORIO-DA-FESTA.md §5 (RP-C, Etapa 301),
  * decisão 18. Registro e2e: E17, E19, E20 e E21; cobre também o E1 (com o
- * 6.13: líder define, outro recreador sugere, o líder aceita, o gestor recebe o
+ * 6.23: líder define, outro recreador sugere, o líder aceita, o gestor recebe o
  * aviso) e o E2 (o não responsável só sugere; lista travada; escala recusada).
  */
 
@@ -45,7 +45,7 @@ function ddMM(iso: string): string {
   return `${day}/${month}`;
 }
 
-test.describe('Fluxo 13.10 — Repertório da festa no Portal', () => {
+test.describe('Fluxo 13.11 — Repertório da festa no Portal', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

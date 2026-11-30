@@ -22,12 +22,12 @@ import { loginAsRole, openSessionPage } from '../../helpers/setup-flows';
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 6.12 — Repertório da festa
- * Diagrama: docs/fluxos/negocio-6.12-repertorio-da-festa.mmd
+ * Fluxo: 6.22 — Repertório da festa
+ * Diagrama: docs/fluxos/negocio-6.22-repertorio-da-festa.mmd
  * Plano: docs/implementar/PLANO-REPERTORIO-DA-FESTA.md §4 (RP-B, Etapa 300),
  * decisões 6 e 19. Registro e2e: E15 e E16.
  */
-test.describe('Fluxo 6.12 — Repertório da festa', () => {
+test.describe('Fluxo 6.22 — Repertório da festa', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

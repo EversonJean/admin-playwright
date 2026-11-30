@@ -51,8 +51,8 @@ import { loginPortalCollaborator, openSessionPage, portalDeclineEvent, setupAcce
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo completo 37 — Repertório da festa: material, estoque, prontidão e roteiro
- * Diagrama: docs/fluxos/negocio-6.13-avaliacao-do-repertorio.mmd (cartões 13 a 15)
+ * Fluxo completo 39 — Repertório da festa: material, estoque, prontidão e roteiro
+ * Diagrama: docs/fluxos/negocio-6.23-avaliacao-do-repertorio.mmd (cartões 13 a 15)
  * e docs/fluxos/negocio-6.7-checklist-de-materiais.mmd (cartão 27)
  * Plano: docs/implementar/PLANO-REPERTORIO-DA-FESTA.md §5 (RP-C, cross-tenant),
  * §6 (RP-D) e §6.1. Registro e2e: E3, E25, E26, E27 e E28; cobre também o E4
@@ -86,7 +86,7 @@ async function pollChecklist(
 const byProduct = (lines: RepertoireChecklistItem[], productId: string) =>
   lines.find((l) => l.productId === productId);
 
-test.describe('Fluxo completo 37 — Repertório da festa', () => {
+test.describe('Fluxo completo 39 — Repertório da festa', () => {
   test.beforeEach(async ({ authApi, tenant }) => {
     await apiCompleteOnboarding(authApi);
     // O signup já traz o estoque avançado; o INSERT a mais não muda nada.

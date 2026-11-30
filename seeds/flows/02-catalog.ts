@@ -26,7 +26,7 @@ export interface SeededGame extends Named {
 
 /**
  * Três brincadeiras ativas, cada uma com um produto do lote e um material em
- * texto livre. Cadastro (`lot.once`): o 2.9 e o 6.12 (Etapa 300) dividem as
+ * texto livre. Cadastro (`lot.once`): o 2.9 e o 6.22 (Etapa 300) dividem as
  * mesmas, porque o nome é único na empresa e a segunda carga daria 409.
  */
 export function games(lot: Lot): Promise<SeededGame[]> {
@@ -72,7 +72,7 @@ export async function noteGames(lot: Lot): Promise<void> {
 }
 
 /**
- * Etapa 300 (fluxos 2.3 e 6.12) — o bloco de tempo do repertório: uma
+ * Etapa 300 (fluxos 2.3 e 6.22) — o bloco de tempo do repertório: uma
  * atividade de 40 min marcada "Preenchida pelo repertório da equipe".
  * Cadastro, uma vez por lote. Nasce `Active`: o POST cria `Draft` por padrão,
  * e o bloco só conta (modelo, inclusão, Portal) quando é atividade ativa

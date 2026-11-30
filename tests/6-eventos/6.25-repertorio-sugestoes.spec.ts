@@ -43,8 +43,8 @@ import { loginAsRole, openSessionPage, portalDeclineEvent } from '../../helpers/
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 6.15 — Sugestões do repertório pelo banco e pela IA
- * Diagrama: docs/fluxos/negocio-6.15-repertorio-sugestoes.mmd
+ * Fluxo: 6.25 — Sugestões do repertório pelo banco e pela IA
+ * Diagrama: docs/fluxos/negocio-6.25-repertorio-sugestoes.mmd
  * Plano: docs/implementar/PLANO-REPERTORIO-DA-FESTA.md §8 (RP-F, Etapa 304).
  * Registro e2e: E36, E37, E38 e E39; o E36 amplia (e cobre) o E6: "Sugerir com
  * IA" pelo fake devolve só o que cabe no tempo restante, com a resposta armada
@@ -143,7 +143,7 @@ function aiGameCards(page: Page): Locator {
 const linesOf = (c: RepertoireChecklist, scope: 'Main' | 'RainPlan' | 'Reserve') =>
   c.groups.filter((g) => g.scope === scope).flatMap((g) => g.items);
 
-test.describe('Fluxo 6.15 — Sugestões do repertório pelo banco e pela IA', () => {
+test.describe('Fluxo 6.25 — Sugestões do repertório pelo banco e pela IA', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

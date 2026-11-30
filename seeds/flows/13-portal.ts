@@ -8,6 +8,7 @@ import { execSql } from '../../helpers/db-helper';
 import { assertOk, readJson } from '../../helpers/response';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
 import { acceptedEvents, checklistEvents, clients, collaborators, noteEvents, rainParties, staffEvents } from '../lib/builders';
+import { CHECKOUT_MANDATORY_ITEM, PORTAL_CHECKOUT_RULE_TITLE, todayCheckoutParties } from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 import { noteCollaborators, notePortalUsers, noteRoleUsers, noteSkills } from '../lib/notes';
@@ -15,6 +16,17 @@ import { brDate, dayPlus, VENUES } from '../lib/random';
 import { games, noteGames, repertoireSlot } from './02-catalog';
 import { repertoireParties } from './06-events';
 import { dayOfWeekName } from './09-contracts';
+
+/**
+ * Etapa 295 (13.10): três festas de HOJE com o checkout ligado, cada uma com
+ * líder e colega confirmados, um escalado sem responder e um que recusou, todos
+ * com acesso ao Portal (`todayCheckoutParties`, em `lib/checkout.ts`).
+ */
+async function noteTodayCheckoutParties(lot: Lot): Promise<void> {
+  const { parties, lines, equipment } = await todayCheckoutParties(lot);
+  noteEvents(lot, 'hoje, checkout aberto', parties, (_, i) => lines[i]!);
+  lot.note('Checkout da festa', `ligado · seis itens sugeridos + "${CHECKOUT_MANDATORY_ITEM}" (obrigatório) · regra "${PORTAL_CHECKOUT_RULE_TITLE}" no ${equipment.name}`);
+}
 
 /** Três festas com líder e apoio escalados (aguardando confirmação) e o acesso ao Portal de cada colaborador. */
 async function noteStaffedWithPortal(lot: Lot): Promise<void> {
@@ -24,9 +36,9 @@ async function noteStaffedWithPortal(lot: Lot): Promise<void> {
   await notePortalUsers(lot);
 }
 
-// ───────────── Etapa 305 (fluxo 13.11) — o repertório no dia da festa e depois ─────────────
+// ───────────── Etapa 305 (fluxo 13.12) — o repertório no dia da festa e depois ─────────────
 
-/** A brincadeira livre que o gestor promove ao banco (CF-05 do 13.11). */
+/** A brincadeira livre que o gestor promove ao banco (CF-05 do 13.12). */
 const FREE_GAME = { title: 'Caça ao tesouro do tema', durationMinutes: 15 };
 
 interface SeededRepertoireItem {
@@ -95,19 +107,19 @@ async function seriesWithSlot(lot: Lot, slotId: string, clientId: string, anchor
     },
   });
   const anchorRes = await lot.api.get(`/api/events/${accepted.eventId}`);
-  await assertOk(anchorRes, 'GET da primeira festa da série (massa 13.11)');
+  await assertOk(anchorRes, 'GET da primeira festa da série (massa 13.12)');
   const { seriesId } = await readJson<{ seriesId: string | null }>(anchorRes);
-  if (!seriesId) throw new Error('massa 13.11: o aceite recorrente não devolveu a série');
+  if (!seriesId) throw new Error('massa 13.12: o aceite recorrente não devolveu a série');
   const seriesRes = await lot.api.get(`/api/event-series/${seriesId}`);
-  await assertOk(seriesRes, 'GET da série (massa 13.11)');
+  await assertOk(seriesRes, 'GET da série (massa 13.12)');
   const { occurrences } = await readJson<{ occurrences: Array<{ eventId: string; eventDate: string }> }>(seriesRes);
   const ordered = [...occurrences].sort((a, b) => a.eventDate.localeCompare(b.eventDate));
-  if (ordered.length < 2) throw new Error('massa 13.11: a série não tem duas ocorrências');
+  if (ordered.length < 2) throw new Error('massa 13.12: a série não tem duas ocorrências');
   return [ordered[0]!.eventId, ordered[1]!.eventId];
 }
 
 /**
- * Etapa 305 (fluxo 13.11) — o dia da festa e depois, com líder e apoio do
+ * Etapa 305 (fluxo 13.12) — o dia da festa e depois, com líder e apoio do
  * Portal em todas: a Festa 1 iniciada pelo gestor, com duas principais (a
  * primeira fixada), uma reserva e a brincadeira livre; a Festa 2 encerrada há
  * 2 dias, com uma troca feita no dia; a Festa 3 encerrada há 9 dias, já
@@ -233,7 +245,20 @@ export const portalSeeds: FlowSeed[] = [
     },
   },
   {
+    flow: '13.6',
+    summary: '3 colaboradores ativos com acesso ao Portal e 3 festas em que estão escalados, para desligar um colaborador e conferir o que acontece com o acesso e com a escala.',
+    run: async (lot) => {
+      await noteStaffedWithPortal(lot);
+      await noteCollaborators(lot);
+    },
+  },
+  {
     flow: '13.10',
+    summary: '3 festas de hoje numa empresa com o checkout ligado, cada uma levando um produto retornável e um brinquedo locado com regra de checkout, e em cada festa 4 colaboradores com acesso ao Portal: o líder e um colega confirmados, um escalado que ainda não respondeu e um que recusou.',
+    run: noteTodayCheckoutParties,
+  },
+  {
+    flow: '13.11',
     summary: '3 festas com o bloco "Brincadeiras dirigidas" e líder e apoio escalados (aguardando confirmação), a primeira amanhã e de um tipo de evento com modelo de repertório, as outras duas nos próximos 6 dias com o repertório vazio; uma festa sem bloco, uma por pacote, as 3 brincadeiras ativas do banco e o acesso ao Portal de cada colaborador.',
     run: async (lot) => {
       await repertoireParties(lot, { prefix: 'Portal: ', dayOffsets: [1, 5, 6, 40, 47] });
@@ -242,21 +267,13 @@ export const portalSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '13.11',
+    flow: '13.12',
     summary: '3 festas com o bloco "Brincadeiras dirigidas", duas principais, uma reserva e líder e apoio com acesso ao Portal: a primeira iniciada (em andamento), com uma principal fixada e uma brincadeira livre; a segunda encerrada há 2 dias, com a reserva que entrou no lugar de uma principal; a terceira encerrada há 9 dias e já avaliada; mais 3 séries de duas festas semanais (na primeira, a 1ª festa definida e a 2ª com uma das brincadeiras; na segunda, a 2ª vazia; na terceira, a 1ª sem repertório), as 3 brincadeiras do banco e um usuário de cada perfil (Administrador, Gestor, Financeiro).',
     run: async (lot) => {
       await repertoireOnTheDay(lot);
       await noteGames(lot);
       await notePortalUsers(lot);
       await noteRoleUsers(lot);
-    },
-  },
-  {
-    flow: '13.6',
-    summary: '3 colaboradores ativos com acesso ao Portal e 3 festas em que estão escalados, para desligar um colaborador e conferir o que acontece com o acesso e com a escala.',
-    run: async (lot) => {
-      await noteStaffedWithPortal(lot);
-      await noteCollaborators(lot);
     },
   },
 ];
