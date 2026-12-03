@@ -17,8 +17,10 @@ import {
   apiSendBudget,
   extractTokenFromPublicUrl,
 } from '../../helpers/api-event-flow';
+import { passAcceptEventDateStep } from '../../helpers/event-date-check';
 import { apiConnectGoogleCalendar } from '../../helpers/external-calendar';
 import { FakeEmailEntry, fakeEmail, fakeOpenAi } from '../../helpers/fake-providers';
+import { tenantDayPlus } from '../../helpers/rain-plan';
 import { apiErrorCodes, assertOk, readJson, unwrapList } from '../../helpers/response';
 import {
   setupAcceptedEvent,
@@ -637,14 +639,18 @@ test.describe('Fluxo 17.9 — Toda saída escapada: editor, IA, e-mail, CSV e pr
     const cpf = fakeCpf();
     const client = await apiCreateClient(authApi, { name: `Cliente Minuta ${uid()}`, document: cpf });
     const activity = await apiCreateActivity(authApi);
+    const eventDate = tenantDayPlus(30);
     const budget = await apiCreateBudget(authApi, {
       clientId: client.id,
       activityIds: [activity.id],
       eventCategoryId: categoryId,
+      eventDate,
     });
     const token = extractTokenFromPublicUrl((await apiSendBudget(authApi, budget.id)).publicUrl);
     await page.goto(`/budgets/${token}`);
     await page.getByTestId('public-budget-accept').click();
+    // Etapa 308 (PLANO-CONFERENCIA-DA-DATA-DO-EVENTO §5): o aceite começa confirmando a data.
+    await passAcceptEventDateStep(page, eventDate);
     await page.getByTestId('accept-dialog-cpf').fill(formatCpf(cpf));
     await page.getByTestId('accept-dialog-next').click();
     await page.getByTestId('accept-dialog-event-address-same-as-residence').click();

@@ -22,6 +22,7 @@ import {
   acceptedEventsAt,
   clients,
   communityEvents,
+  draftBudgets,
   equipmentBudgets,
   expenses,
   feature,
@@ -49,11 +50,13 @@ import {
   noteClients,
   noteCollaborators,
   noteCompany,
+  noteLeads,
   notePackages,
   notePortalUsers,
   noteRoleUsers,
 } from '../lib/notes';
 import { brDate, dayPlus, randomCnpj } from '../lib/random';
+import { noteDateReviewEvents } from './12-dashboard';
 import { noteChecklistWithPortal } from './13-portal';
 import { noteRentals } from './15-rentals';
 
@@ -546,5 +549,22 @@ export const fullFlowSeeds: FlowSeed[] = [
     flow: 'FC-38',
     summary: 'Checkout da festa ligado, com os seis itens sugeridos, o obrigatório "Recolher o lixo da festa" e a regra "Esvaziar o tobogã e enrolar a lona" no brinquedo locado; o add-on de IA, a "Voz do cliente" e o "Checkout da festa com IA" ligados na Central de IA; 3 festas de hoje, cada uma levando um produto retornável e um tobogã locado, com o líder e um colega confirmados com acesso ao Portal (e um escalado sem responder e um que recusou), a terceira já com 3 sugestões da IA esperando o líder; 1 festa futura com o checkout ainda não aberto; e os logins de Administrador, Gestor e Financeiro.',
     run: noteFullFlowCheckout,
+  },
+  {
+    flow: 'FC-40',
+    summary: '3 clientes e 3 atividades para montar orçamento novo, 3 orçamentos em rascunho com a festa daqui a cerca de 11 meses (já confirmada), 3 orçamentos enviados com o link público do cliente para aceitar conferindo a data, 3 leads novos com a data desejada daqui a cerca de 6 semanas, 3 festas aceitas com aviso na data ainda não conferidas e os logins de Administrador, Gestor e Financeiro; a empresa nova não tem festas fechadas, então a régua da antecedência é o parâmetro de 300 dias.',
+    run: async (lot) => {
+      await noteClients(lot);
+      await noteActivities(lot);
+      // PLANO-CONFERENCIA-DA-DATA-DO-EVENTO (e2e FC-40): o ponto de partida de
+      // cada trecho do roteiro. Rascunho longe (CD-B, CF-01), enviado para o
+      // passo da data no aceite (CD-C, CF-02 e CE-02), lead com a data pedida
+      // (CD-E, CF-04) e festas a conferir no Início (CD-H, CF-03).
+      noteBudgets(lot, 'rascunho com a data longe, já confirmada', await draftBudgets(lot, 330));
+      await noteSent(lot);
+      await noteLeads(lot, 40);
+      await noteDateReviewEvents(lot);
+      await noteRoleUsers(lot);
+    },
   },
 ];

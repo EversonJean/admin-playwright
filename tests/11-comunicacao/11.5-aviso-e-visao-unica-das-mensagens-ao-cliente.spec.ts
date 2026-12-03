@@ -1,7 +1,12 @@
 import type { APIRequestContext } from '@playwright/test';
 
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
-import { NotificationItem, apiCompleteOnboarding, apiListNotifications } from '../../helpers/api-entities';
+import {
+  NotificationItem,
+  apiCompleteOnboarding,
+  apiListNotifications,
+  apiSetSettingParameter,
+} from '../../helpers/api-entities';
 import {
   ClientMessage,
   enableClientReminder,
@@ -46,6 +51,12 @@ test.describe('Fluxo 11.5 — Aviso e visão única das mensagens ao cliente', (
   }) => {
     test.setTimeout(3 * TRIGGER_TIMEOUT + 240_000);
     await enableClientReminder(authApi);
+    // E15 do PLANO-CONFERENCIA-DA-DATA-DO-EVENTO (§6, Etapa 309): todo aceite deixa
+    // também o resumo "Evento confirmado" aguardando ok, e o contador do menu e a
+    // fila contam todas as pendentes. Este fluxo prova o aviso e a fila com os
+    // lembretes de parcela: o resumo fica desligado pela chave da empresa, e as
+    // contagens continuam exatas (3, 2, 1, nenhuma).
+    await apiSetSettingParameter(authApi, 'BUDGET_ACCEPTED_SUMMARY_ENABLED', 'false');
 
     // Os usuários nascem antes da varredura: o aviso é para quem existe quando a mensagem chega.
     const financial = await loginAsRole(tenant.tenantId, 'Financial');

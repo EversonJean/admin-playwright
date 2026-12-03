@@ -269,6 +269,9 @@ test.describe('Fluxo completo 20 — Orçamento com brinquedo e a locação da f
         displacementFee: 0,
         items: [{ activityId: activity.id, quantity: 1 }],
         equipmentLines: [{ equipmentTypeId: randomUUID(), quantity: 1 }],
+        // Etapa 307 — a ciência da data, como no `budgetRequestBody`: a recusa
+        // provada aqui é a do add-on, não a da antecedência.
+        acknowledgedEventDateWarnings: ['FarFromUsual'],
       },
     });
     expect(res.status(), 'linha de equipamento sem o add-on').toBe(400);

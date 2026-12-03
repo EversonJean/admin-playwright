@@ -78,24 +78,47 @@ export async function apiGetClientMessage(api: APIRequestContext, id: string): P
   return readJson<ClientMessage>(res);
 }
 
-/** As mensagens do tenant cujo contexto é a festa dada. */
-export async function messagesOfEvent(api: APIRequestContext, eventId: string): Promise<ClientMessage[]> {
-  return (await apiListClientMessages(api)).filter((m) => m.contextEventId === eventId);
+/**
+ * Origem de uma mensagem ao cliente (`ClientMessageOrigin` do back): o lembrete
+ * de parcela e, desde a Etapa 309 (PLANO-CONFERENCIA-DA-DATA-DO-EVENTO §6), o
+ * resumo "Evento confirmado" que TODO aceite deixa aguardando ok na mesma festa.
+ */
+export type ClientMessageOrigin = 'InstallmentReminder' | 'BudgetAccepted';
+
+/**
+ * As mensagens do tenant cujo contexto é a festa dada; com `origin`, só as
+ * dessa origem. Contar sem a origem conta também o resumo do aceite.
+ */
+export async function messagesOfEvent(
+  api: APIRequestContext,
+  eventId: string,
+  origin?: ClientMessageOrigin,
+): Promise<ClientMessage[]> {
+  return (await apiListClientMessages(api)).filter(
+    (m) => m.contextEventId === eventId && (origin === undefined || m.origin === origin),
+  );
 }
 
 /**
- * Espera a submissão do lembrete sair pelo Outbox e virar mensagem aguardando
- * ok, e a devolve. A submissão é assíncrona: o `trigger-overdue` responde antes.
+ * Espera a submissão sair pelo Outbox e virar mensagem aguardando ok, e a
+ * devolve. A submissão é assíncrona: o `trigger-overdue` (e o aceite) responde
+ * antes. A origem é obrigatória na busca: a festa aceita tem também o resumo
+ * "Evento confirmado" aguardando (E15 do PLANO-CONFERENCIA-DA-DATA-DO-EVENTO),
+ * e o primeiro pendente da festa podia ser ele.
  */
-export async function waitForPendingMessage(api: APIRequestContext, eventId: string): Promise<ClientMessage> {
+export async function waitForPendingMessage(
+  api: APIRequestContext,
+  eventId: string,
+  origin: ClientMessageOrigin = 'InstallmentReminder',
+): Promise<ClientMessage> {
   let found: ClientMessage | undefined;
   await expect
     .poll(
       async () => {
-        found = (await messagesOfEvent(api, eventId)).find((m) => m.status === 'PendingApproval');
+        found = (await messagesOfEvent(api, eventId, origin)).find((m) => m.status === 'PendingApproval');
         return found !== undefined;
       },
-      { message: 'mensagem aguardando ok da parcela da festa', timeout: TRIGGER_TIMEOUT },
+      { message: `mensagem ${origin} aguardando ok da festa`, timeout: TRIGGER_TIMEOUT },
     )
     .toBe(true);
   return found!;
@@ -125,17 +148,40 @@ export interface PaymentReminderTemplate {
  * nasce só com o e-mail (CE-12). Molde do `fluxos-completos/32` da Etapa 262.
  */
 export function seedPaymentReminderWhatsApp(tenantId: string): PaymentReminderTemplate {
-  enableFeatureFlagDirect(tenantId, 'feature_whatsapp');
-  const template = ensureTriggerWhatsAppTemplateDirect({
+  return seedClientMessageWhatsApp(tenantId, {
     trigger: 'PaymentReminder',
     namePrefix: 'lembrete_parcela_e2e',
     body: 'Ola, {{1}}! A parcela {{2}} de R$ {{3}} vence em {{4}}.',
     variables: ['nome', 'parcela', 'valor', 'vencimento'],
   });
-  seedConnectedWhatsappTenantDirect(tenantId, [template.id]);
+}
+
+/**
+ * Etapa 309 (PLANO-CONFERENCIA-DA-DATA-DO-EVENTO §6, CD-D) — o modelo do
+ * disparo `BudgetAccepted` ("Evento confirmado") aprovado e vinculado à WABA do
+ * tenant, para o resumo do aceite nascer com o WhatsApp. O back semeia o
+ * `evento_confirmado` no E2E; o corpo abaixo só vale se ele faltar.
+ */
+export function seedBudgetAcceptedWhatsApp(tenantId: string): PaymentReminderTemplate {
+  return seedClientMessageWhatsApp(tenantId, {
+    trigger: 'BudgetAccepted',
+    namePrefix: 'evento_confirmado_e2e',
+    body: 'Olá {{1}}! Seu evento está confirmado: {{2}}, {{3}}, em {{4}}. Se algo estiver diferente do combinado, responda esta mensagem.',
+    variables: ['nome', 'data', 'horario', 'local'],
+  });
+}
+
+/** WhatsApp ligado, o modelo vivo do disparo aprovado e vinculado à WABA do tenant, com o corpo dele. */
+function seedClientMessageWhatsApp(
+  tenantId: string,
+  template: { trigger: string; namePrefix: string; body: string; variables: string[] },
+): PaymentReminderTemplate {
+  enableFeatureFlagDirect(tenantId, 'feature_whatsapp');
+  const live = ensureTriggerWhatsAppTemplateDirect(template);
+  seedConnectedWhatsappTenantDirect(tenantId, [live.id]);
   // O catálogo só tem um modelo vivo por disparo: o corpo é o do que já existia.
-  const body = execSql(`SELECT "Body" FROM "WhatsAppTemplates" WHERE "Id" = '${template.id}';`);
-  return { ...template, body };
+  const body = execSql(`SELECT "Body" FROM "WhatsAppTemplates" WHERE "Id" = '${live.id}';`);
+  return { ...live, body };
 }
 
 /** Festa aceita com uma parcela única vencendo em `dueInDays` dias, de um cliente com e-mail e celular próprios. */

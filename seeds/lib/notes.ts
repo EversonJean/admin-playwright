@@ -4,6 +4,7 @@ import {
   collaborators,
   companySheet,
   inputPeople,
+  leads,
   Named,
   packages,
   partners,
@@ -15,6 +16,7 @@ import {
   skills,
 } from './builders';
 import { Lot } from './lot';
+import { brDate } from './random';
 
 /**
  * Anotações do relatório do lote: o que cada fluxo recebeu, no nome que a
@@ -28,6 +30,17 @@ export function noteNamed(lot: Lot, kind: string, list: Named[], detail: (item: 
 
 export async function noteClients(lot: Lot): Promise<void> {
   (await clients(lot)).forEach((c, i) => lot.note(`Cliente ${i + 1}: ${c.name}`, personSheet(c)));
+}
+
+/**
+ * Três leads novos no funil. `desiredFirstDay`: cada um com a data desejada e
+ * 10 crianças (Etapa 310, fluxos 4.4 e 5.9: "Pedido pelo cliente: … (lead)").
+ */
+export async function noteLeads(lot: Lot, desiredFirstDay?: number): Promise<void> {
+  (await leads(lot, desiredFirstDay)).forEach((l, i) => {
+    const desired = l.desiredDate ? ` · data desejada ${brDate(l.desiredDate)}, 10 crianças` : '';
+    lot.note(`Lead ${i + 1}: ${l.name}`, `situação Novo · WhatsApp ${l.phone}${desired}`);
+  });
 }
 
 export async function noteActivities(lot: Lot): Promise<void> {

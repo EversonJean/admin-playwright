@@ -1,11 +1,6 @@
-import { leads, whatsappChannel } from '../lib/builders';
+import { whatsappChannel } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { Lot } from '../lib/lot';
-import { noteActivities, noteClients, notePeopleSheets } from '../lib/notes';
-
-async function noteLeads(lot: Lot): Promise<void> {
-  (await leads(lot)).forEach((l, i) => lot.note(`Lead ${i + 1}: ${l.name}`, `situação Novo · WhatsApp ${l.phone}`));
-}
+import { noteActivities, noteClients, noteLeads, notePeopleSheets } from '../lib/notes';
 
 export const salesSeeds: FlowSeed[] = [
   {
@@ -19,7 +14,7 @@ export const salesSeeds: FlowSeed[] = [
   {
     flow: '4.2',
     summary: '3 leads na coluna Novo do funil, um para cada caminho: avançar, perder e tentar pular etapa.',
-    run: noteLeads,
+    run: (lot) => noteLeads(lot),
   },
   {
     flow: '4.3',
@@ -32,9 +27,12 @@ export const salesSeeds: FlowSeed[] = [
   },
   {
     flow: '4.4',
-    summary: '3 leads novos prontos para converter em cliente e orçamento, mais 3 clientes e 3 atividades já cadastrados.',
+    summary: '3 leads novos prontos para converter em cliente e orçamento, cada um com a data desejada daqui a cerca de 6 semanas e 10 crianças, mais 3 clientes e 3 atividades já cadastrados.',
     run: async (lot) => {
-      await noteLeads(lot);
+      // Etapa 310 — com a data desejada, o orçamento convertido mostra
+      // "Pedido pelo cliente: … (lead)" sob a data (CF-01). De 40 dias em
+      // diante: a validade da conversão (hoje + 30) fica antes da festa.
+      await noteLeads(lot, 40);
       await noteClients(lot);
       await noteActivities(lot);
     },

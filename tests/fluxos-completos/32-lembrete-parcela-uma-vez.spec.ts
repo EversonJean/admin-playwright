@@ -72,13 +72,14 @@ test.describe('Fluxo 32 — Lembrete de parcela uma vez, aguardando o ok', () =>
     expect(managerMail!.bodyHtml, 'o texto da 262 saiu').not.toContain(CLIENT_REACHED);
 
     // Uma mensagem por parcela e offset, e nada ao cliente.
-    expect(await messagesOfEvent(authApi, party.eventId), 'uma mensagem para a parcela').toHaveLength(1);
+    // Só o lembrete: a festa aceita também tem o resumo "Evento confirmado" (origem BudgetAccepted).
+    expect(await messagesOfEvent(authApi, party.eventId, 'InstallmentReminder'), 'uma mensagem para a parcela').toHaveLength(1);
     expect(await clientReminders(), 'nenhum e-mail ao cliente').toHaveLength(0);
     expect(await fakeMessagesTo(toE164Br(party.clientPhone), since), 'nenhum WhatsApp ao cliente').toHaveLength(0);
 
     // Um terceiro disparo no mesmo dia também não repete nada.
     await apiTriggerDailyJob(authApi);
-    expect(await messagesOfEvent(authApi, party.eventId), 'terceiro disparo: mensagens').toHaveLength(1);
+    expect(await messagesOfEvent(authApi, party.eventId, 'InstallmentReminder'), 'terceiro disparo: mensagens').toHaveLength(1);
     expect(await managerEmails(), 'terceiro disparo: e-mail ao gestor').toHaveLength(1);
     expect(await clientReminders(), 'terceiro disparo: e-mail ao cliente').toHaveLength(0);
     expect(await fakeMessagesTo(toE164Br(party.clientPhone), since), 'terceiro disparo: WhatsApp ao cliente').toHaveLength(

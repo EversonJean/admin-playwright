@@ -29,6 +29,7 @@ import {
 import { createApiContext, signupAndConfirm } from '../../helpers/api-client';
 import {
   enableFeatureFlagDirect,
+  ensureTriggerWhatsAppTemplateDirect,
   seedCollaboratorPortalUserDirect,
   seedConnectedWhatsappTenantDirect,
   seedUserWithRoleDirect,
@@ -761,16 +762,32 @@ export async function operationalEvents(lot: Lot): Promise<Array<{ id: string; e
   return out;
 }
 
-/** Três leads novos no funil. */
-export async function leads(lot: Lot): Promise<Array<Named & { phone: string }>> {
+export type SeededLead = Named & { phone: string; desiredDate: string | null };
+
+/**
+ * Três leads novos no funil. Com `desiredFirstDay`, cada um leva a data
+ * desejada (hoje + `desiredFirstDay`, + 3 dias a cada lead) e 10 crianças:
+ * o orçamento criado dele mostra "Pedido pelo cliente: … (lead)" (Etapa 310).
+ */
+export async function leads(lot: Lot, desiredFirstDay?: number): Promise<SeededLead[]> {
   await feature(lot, 'feature_leads');
-  const out: Array<Named & { phone: string }> = [];
-  for (const p of randomPeople(lot.rng, lot.id, RECORDS_PER_FLOW, 'lead')) {
+  const out: SeededLead[] = [];
+  const people = randomPeople(lot.rng, lot.id, RECORDS_PER_FLOW, 'lead');
+  for (let i = 0; i < people.length; i++) {
+    const p = people[i]!;
+    const desiredDate = desiredFirstDay === undefined ? null : dayPlus(desiredFirstDay + i * 3);
     const res = await lot.api.post('/api/leads', {
-      data: { name: p.name, whatsAppPhone: p.phone, email: p.email, source: 'WhatsApp', isRecurring: false },
+      data: {
+        name: p.name,
+        whatsAppPhone: p.phone,
+        email: p.email,
+        source: 'WhatsApp',
+        isRecurring: false,
+        ...(desiredDate ? { desiredDate, estimatedChildrenCount: 10 } : {}),
+      },
     });
     await assertOk(res, 'criar lead');
-    out.push({ id: (await readJson<{ id: string }>(res)).id, name: p.name, phone: p.phone });
+    out.push({ id: (await readJson<{ id: string }>(res)).id, name: p.name, phone: p.phone, desiredDate });
   }
   return out;
 }
@@ -869,12 +886,27 @@ export function contractTemplates(lot: Lot): Promise<Named[]> {
   });
 }
 
-/** Canal de WhatsApp da empresa conectado (número de teste), com os add-ons de WhatsApp e Conversas ligados. */
+/**
+ * Canal de WhatsApp da empresa conectado (número de teste), com os add-ons de
+ * WhatsApp e Conversas ligados e o modelo `evento_confirmado` (disparo
+ * `BudgetAccepted`, Etapa 309) vinculado à WABA da empresa: sem o vínculo, o
+ * resumo do evento ao cliente depois do aceite nasce só com o e-mail. O back
+ * de Development/E2E semeia o modelo aprovado no catálogo; o helper o reusa
+ * (aprovando-o) e só cria um quando o catálogo não tem nenhum vivo do disparo.
+ */
 export function whatsappChannel(lot: Lot): Promise<string> {
   return lot.once('whatsappChannel', async () => {
     await feature(lot, 'feature_whatsapp');
     await feature(lot, 'feature_conversations');
-    return seedConnectedWhatsappTenantDirect(lot.company.tenantId).phoneNumberId;
+    const eventConfirmed = ensureTriggerWhatsAppTemplateDirect({
+      trigger: 'BudgetAccepted',
+      namePrefix: 'evento_confirmado_massa',
+      body:
+        'Olá {{1}}! Seu evento está confirmado: {{2}}, {{3}}, em {{4}}. ' +
+        'Se algo estiver diferente do combinado, responda esta mensagem.',
+      variables: ['nome', 'data', 'horario', 'local'],
+    });
+    return seedConnectedWhatsappTenantDirect(lot.company.tenantId, [eventConfirmed.id]).phoneNumberId;
   });
 }
 

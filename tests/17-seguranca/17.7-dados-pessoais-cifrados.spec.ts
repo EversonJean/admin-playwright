@@ -11,6 +11,8 @@ import {
   extractTokenFromPublicUrl,
 } from '../../helpers/api-event-flow';
 import { getClientDocumentColumnsDirect, getFormDataPersonalColumnsDirect } from '../../helpers/db-helper';
+import { passAcceptEventDateStep } from '../../helpers/event-date-check';
+import { tenantDayPlus } from '../../helpers/rain-plan';
 import { assertOk, readJson } from '../../helpers/response';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
 import { fakeCnpj, fakeCpf, formatCnpj, formatCpf } from '../../helpers/test-data';
@@ -182,11 +184,13 @@ test.describe('Fluxo 17.7 — Dados pessoais cifrados', () => {
         document: fakeCnpj(),
       });
       const activity = await apiCreateActivity(api);
-      const budget = await apiCreateBudget(api, { clientId: client.id, activityIds: [activity.id] });
+      const eventDate = tenantDayPlus(30);
+      const budget = await apiCreateBudget(api, { clientId: client.id, activityIds: [activity.id], eventDate });
       const token = extractTokenFromPublicUrl((await apiSendBudget(api, budget.id)).publicUrl);
       await page.goto(`/budgets/${token}`);
       await page.getByTestId('public-budget-accept').click();
-      await expect(page.getByTestId('accept-dialog-name')).toBeVisible();
+      // Etapa 308 (PLANO-CONFERENCIA-DA-DATA-DO-EVENTO §5): o aceite começa confirmando a data.
+      await passAcceptEventDateStep(page, eventDate);
       return token;
     }
 

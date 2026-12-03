@@ -85,7 +85,22 @@ export interface CreateBudgetInput {
    * Omitidas = nenhuma linha.
    */
   equipmentLines?: Array<{ equipmentTypeId: string; quantity: number }>;
+  /**
+   * Etapa 307 (CD-B) — ciência dos avisos da data do evento. Default
+   * `['FarFromUsual', 'UnusualWeekday']`: o tenant de e2e acumula festas de
+   * antecedência curta, o p95 dele fica baixo e uma data de semanas à frente
+   * já pediria a confirmação (409 `Budget.EventDateNeedsConfirmation`); e,
+   * desde a Etapa 311 (CD-F), um lote de massa com 30 festas ou mais
+   * concentradas em poucos dias (a `5.11`) pede a do dia da semana raro. O
+   * back grava só a interseção com os avisos que ele mesmo gerou, então a
+   * ciência por padrão não polui nada. `null` omite o campo (o teste que quer
+   * ver o 409).
+   */
+  acknowledgedEventDateWarnings?: string[] | null;
 }
+
+/** Etapas 307 e 311 — a ciência que o `budgetRequestBody` manda quando o teste não diz outra. */
+export const DEFAULT_EVENT_DATE_ACKNOWLEDGEMENT: readonly string[] = ['FarFromUsual', 'UnusualWeekday'];
 
 /** Uma linha de custo adicional do orçamento; `kind` default `Fixed`, `amount` default 0. */
 export interface AdditionalCostLineInput {
@@ -174,6 +189,14 @@ export function budgetRequestBody(input: CreateBudgetInput): Record<string, unkn
           },
         }
       : {}),
+    // Etapa 307 — vai no POST e no PUT (o PUT também recalcula os avisos).
+    ...(input.acknowledgedEventDateWarnings === null
+      ? {}
+      : {
+          acknowledgedEventDateWarnings: [
+            ...(input.acknowledgedEventDateWarnings ?? DEFAULT_EVENT_DATE_ACKNOWLEDGEMENT),
+          ],
+        }),
   };
 }
 
@@ -367,12 +390,32 @@ export function publicAcceptBody(): Record<string, unknown> {
   };
 }
 
+/**
+ * Etapa 308 (CD-C) — o aceite de um orçamento `Sent` exige `confirmedEventDate`
+ * igual à data do orçamento (ausente: 400 `PublicBudget.EventDateNotConfirmed`;
+ * outra: 409 `PublicBudget.EventDateChanged`). O helper lê a data na própria
+ * página pública (`GET /api/public/budgets/{token}`), como o passo "Data do
+ * evento" do front faz, e a acrescenta ao corpo quando o teste não a mandou.
+ * O teste que quer provar a recusa passa `confirmedEventDate` (inclusive
+ * `null`) e o helper não troca o que veio.
+ */
+export async function withConfirmedEventDate(
+  publicApi: APIRequestContext,
+  token: string,
+  data: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if ('confirmedEventDate' in data) return data;
+  const budget = (await apiGetPublicBudget(publicApi, token)) as { eventDate?: string | null };
+  return { ...data, confirmedEventDate: budget.eventDate ?? null };
+}
+
 export async function apiAcceptPublicBudget(
   publicApi: APIRequestContext,
   token: string,
   data: Record<string, unknown> = publicAcceptBody(),
 ): Promise<CreatedEntity & { eventId: string; status: string }> {
-  const res = await publicApi.post(`/api/public/budgets/${token}/accept`, { data });
+  const body = await withConfirmedEventDate(publicApi, token, data);
+  const res = await publicApi.post(`/api/public/budgets/${token}/accept`, { data: body });
   await expectOk(res, 'apiAcceptPublicBudget');
   return unwrap(await res.json()) as CreatedEntity & { eventId: string; status: string };
 }

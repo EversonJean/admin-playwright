@@ -15,11 +15,12 @@ import {
   extractTokenFromPublicUrl,
 } from '../../helpers/api-event-flow';
 import { expireBudgetPublicLinkDirect } from '../../helpers/db-helper';
+import { longEventDate, passAcceptEventDateStep } from '../../helpers/event-date-check';
 import { apiGetPublicBudgetActivity, brl, getPublicBudgetActivity } from '../../helpers/event-history';
-import { uniqueSuffix } from '../../helpers/rain-plan';
+import { tenantDayPlus, uniqueSuffix } from '../../helpers/rain-plan';
 import { assertOk } from '../../helpers/response';
 import { loginPortalCollaborator, openSessionPage, setupAcceptedEvent, setupPaidEvent } from '../../helpers/setup-flows';
-import { fakeCpf } from '../../helpers/test-data';
+import { fakeCpf, formatCpf } from '../../helpers/test-data';
 
 /**
  * Fluxo: 5.3 — Aceite pelo cliente
@@ -106,6 +107,50 @@ test.describe('Fluxo 5.3 — Aceite pelo cliente', () => {
     } finally {
       await publicApi.dispose();
     }
+  });
+
+  /**
+   * E6 do PLANO-CONFERENCIA-DA-DATA-DO-EVENTO (§5 CD-C, Etapa 308): a regressão do
+   * aceite pela tela, com o passo novo "Data do evento" antes dos dados do
+   * cliente. O "Continuar" só habilita depois de marcar a data por extenso, o
+   * corpo do aceite leva a data confirmada e o card de aceite mostra a data.
+   */
+  test('@crud E6: the client accepts on the public page only after ticking the event date written out; the accept carries the confirmed date and the accepted card shows it', async ({
+    authApi,
+    page,
+  }) => {
+    const cpf = fakeCpf();
+    const cliente = await apiCreateClient(authApi, { name: `Cliente Aceite ${uniqueSuffix()}`, document: cpf });
+    const atividade = await apiCreateActivity(authApi);
+    const eventDate = tenantDayPlus(30);
+    const orcamento = await apiCreateBudget(authApi, { clientId: cliente.id, activityIds: [atividade.id], eventDate });
+    const token = extractTokenFromPublicUrl((await apiSendBudget(authApi, orcamento.id)).publicUrl);
+
+    await page.goto(`/budgets/${token}`);
+    await page.getByTestId('public-budget-accept').click();
+    // Passo 0: a data por extenso, a contagem e o horário, antes de tudo.
+    await expect(page.getByTestId('accept-dialog-event-date-relative')).toContainText('daqui a 30 dias');
+    await passAcceptEventDateStep(page, eventDate);
+
+    await page.getByTestId('accept-dialog-cpf').fill(formatCpf(cpf));
+    await page.getByTestId('accept-dialog-next').click();
+    // Orçamento sem endereço estruturado: o local é o da residência.
+    await page.getByTestId('accept-dialog-event-address-same-as-residence').click();
+
+    const acceptRequest = page.waitForRequest(
+      (r) => r.method() === 'POST' && /\/api\/public\/budgets\/[^/]+\/accept$/.test(r.url()),
+    );
+    await page.getByTestId('accept-dialog-confirm').click();
+    const request = await acceptRequest;
+    expect((request.postDataJSON() as { confirmedEventDate?: string | null }).confirmedEventDate, 'a data confirmada vai no aceite').toBe(
+      eventDate,
+    );
+    expect((await request.response())?.status(), 'o aceite passa').toBe(200);
+
+    await expect(page.getByTestId('public-budget-accepted-title')).toBeVisible();
+    await expect(page.getByTestId('public-budget-accepted-date')).toContainText(longEventDate(eventDate));
+    const after = (await apiGetBudget(authApi, orcamento.id)) as unknown as { status: string };
+    expect(after.status).toBe('Accepted');
   });
 });
 

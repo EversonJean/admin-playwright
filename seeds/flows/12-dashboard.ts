@@ -1,9 +1,25 @@
-import { acceptedEvents, expenses, noteBudgets, noteEvents, paidEvents, roleUsers, sentBudgets } from '../lib/builders';
+import { acceptedEvents, acceptedEventsAt, expenses, noteBudgets, noteEvents, paidEvents, roleUsers, sentBudgets } from '../lib/builders';
 import { ON_SITE_SEEDED_COMMENT, ON_SITE_SEEDED_RATING, onSiteRatingParties } from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 import { noteRoleUsers } from '../lib/notes';
-import { brDate } from '../lib/random';
+import { brDate, dayPlus } from '../lib/random';
+
+/** Frase do aviso `FarFromUsual` na tela (o rótulo de `event-date-warning.model.ts` do front). */
+const FAR_FROM_USUAL_LABEL = 'Data bem mais distante que o normal da empresa';
+
+/**
+ * Etapa 313 (12.5 e o CF da contagem no 12.1) — três festas aceitas com aviso
+ * na data, ainda não conferidas. A data fica a 330 dias ou mais: acima dos 300
+ * do parâmetro da empresa nova (e do p95 de qualquer lote, que só tem festas
+ * de poucas semanas à frente), então o orçamento nasce com o aviso
+ * `FarFromUsual`; o helper do orçamento manda a ciência padrão
+ * (`DEFAULT_EVENT_DATE_ACKNOWLEDGEMENT`), o orçamento grava o aviso reconhecido
+ * e o aceite o copia para a festa.
+ */
+export async function noteDateReviewEvents(lot: Lot): Promise<void> {
+  noteEvents(lot, 'aceita com aviso na data, a conferir', await acceptedEvents(lot, 330), () => `aviso: "${FAR_FROM_USUAL_LABEL}"`);
+}
 
 /** Movimento de um mês típico: festas a receber, festas quitadas, orçamentos em aberto e despesas. */
 async function noteMonth(lot: Lot): Promise<void> {
@@ -38,8 +54,13 @@ async function noteOnSiteRatings(lot: Lot): Promise<void> {
 export const dashboardSeeds: FlowSeed[] = [
   {
     flow: '12.1',
-    summary: '3 festas aceitas a receber (cada uma com despesa), 3 festas quitadas e 3 orçamentos enviados em aberto, para o painel abrir com números.',
-    run: noteMonth,
+    summary: '3 festas aceitas a receber (cada uma com despesa), 3 festas quitadas e 3 orçamentos enviados em aberto, para o painel abrir com números, e 3 festas aceitas daqui a cerca de 11 meses com aviso na data, ainda não conferidas, para a linha "3 datas para conferir" do card "Pendências".',
+    run: async (lot) => {
+      await noteMonth(lot);
+      // Etapa 313 — a linha "N datas para conferir" (CF-05); a festa fica a
+      // 11 meses e não muda os números do mês corrente.
+      await noteDateReviewEvents(lot);
+    },
   },
   {
     flow: '12.2',
@@ -62,6 +83,18 @@ export const dashboardSeeds: FlowSeed[] = [
       (await paidEvents(lot)).forEach((e, i) =>
         lot.note(`Festa quitada ${i + 1} (pagamento registrado agora pelo Dono)`, `Cliente ${e.clientName} · pago R$ ${e.total.toFixed(2).replace('.', ',')}`),
       );
+    },
+  },
+  {
+    flow: '12.5',
+    summary: '3 festas aceitas daqui a cerca de 11 meses, com o aviso "Data bem mais distante que o normal da empresa" reconhecido no orçamento e ainda não conferidas, 1 festa aceita daqui a cerca de 3 semanas sem aviso, e os logins de Administrador, Gestor e Financeiro.',
+    run: async (lot) => {
+      // Etapa 313 — o card "Datas para conferir" do Início (CF-01 a CF-03),
+      // a linha do Painel (CF-04) e o Financeiro, que só consulta (CE-02).
+      await noteRoleUsers(lot);
+      await noteDateReviewEvents(lot);
+      // CE-03: aceita sem aviso, fica fora da lista.
+      noteEvents(lot, 'aceita sem aviso na data', await acceptedEventsAt(lot, [{ date: dayPlus(20) }]));
     },
   },
 ];

@@ -479,6 +479,9 @@ test.describe('Fluxo 17.6 — Rotas públicas: saída escapada, tenant fechado e
           displacementFee: 0,
           items: [{ activityId: activity.id, quantity: 1 }],
           eventCategoryId: categoryOfB,
+          // Etapa 307 — a ciência da data, como no `budgetRequestBody`: a recusa
+          // provada aqui é a da categoria, não a da antecedência.
+          acknowledgedEventDateWarnings: ['FarFromUsual'],
         },
       });
       expect(refused.status(), 'categoria de outro tenant no orçamento').toBe(400);
