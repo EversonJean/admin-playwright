@@ -287,6 +287,36 @@ export async function apiCompleteOnboarding(api: APIRequestContext): Promise<voi
   await expectOk(res, 'apiCompleteOnboarding');
 }
 
+/** CPF de teste válido: a emissão de cobrança do painel exige documento (`Tenant.DocumentRequired`). */
+export const VALID_TEST_CPF = '12345678909';
+
+/**
+ * PUT /api/company com o CPF/CNPJ da empresa. O PUT é submissão completa (o que
+ * não vier é apagado), então relê o GET e reenvia tudo, trocando só o documento;
+ * `logoBase64: null` mantém o logo e `businessSegments: null` preserva a resposta.
+ */
+export async function apiSetCompanyDocument(api: APIRequestContext, document = VALID_TEST_CPF): Promise<void> {
+  const current = await api.get('/api/company');
+  await expectOk(current, 'GET /api/company');
+  const body = (await current.json()) as { data?: Record<string, unknown> } & Record<string, unknown>;
+  const company = (body.data ?? body) as Record<string, unknown>;
+  const res = await api.put('/api/company', {
+    data: {
+      name: company.name,
+      legalName: company.legalName ?? null,
+      document,
+      timezone: company.timezone,
+      logoBase64: null,
+      contactEmail: company.contactEmail ?? null,
+      contactPhone: company.contactPhone ?? null,
+      address: company.address ?? null,
+      billingEmail: company.billingEmail ?? null,
+      businessSegments: null,
+    },
+  });
+  await expectOk(res, 'PUT /api/company (documento)');
+}
+
 /**
  * PUT /api/settings/parameters/{key} — grava o parâmetro do tenant (tela
  * Configurações → Parâmetros). O valor vai como texto, igual à tela; o back

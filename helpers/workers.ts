@@ -1,5 +1,7 @@
 import { APIRequestContext, expect } from '@playwright/test';
 
+import { STEP_UP_HEADER } from './external-calendar';
+import { superAdminStepUp } from './platform-operators';
 import { assertOk, readJson } from './response';
 
 /**
@@ -31,6 +33,21 @@ export async function apiListWorkers(api: APIRequestContext): Promise<WorkerStat
   const res = await api.get('/api/super-admin/workers');
   await assertOk(res, 'GET /api/super-admin/workers');
   return readJson<WorkerState[]>(res);
+}
+
+/** Ação de step-up do "Rodar agora" (`WorkerAdminAppService.RunNowAuditAction`). */
+export const WORKER_RUN_NOW_STEP_UP = 'worker.run_now';
+
+/**
+ * `POST /api/super-admin/workers/{name}/run-now` pelo Super Admin semeado, com o
+ * step-up do painel (Etapa 340, PLANO-ISOLAMENTO §5 ISO-C: toda mutação do
+ * painel pede step-up). Falha se o back recusar.
+ */
+export async function apiRunWorkerNow(superAdminApi: APIRequestContext, workerName: string): Promise<void> {
+  const res = await superAdminApi.post(`/api/super-admin/workers/${workerName}/run-now`, {
+    headers: { [STEP_UP_HEADER]: await superAdminStepUp(superAdminApi, WORKER_RUN_NOW_STEP_UP) },
+  });
+  await assertOk(res, `POST run-now ${workerName}`);
 }
 
 /**

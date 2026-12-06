@@ -49,8 +49,15 @@ function tenantDay(days = 0): string {
   return isoDate(new Date(tenantToday().getTime() + days * DAY_MS));
 }
 
+/**
+ * Sufixo único só com dígitos. [ALERTA] Letra no sufixo forma ligadura no PDF
+ * (o QuestPDF/Skia desenha "fk", "ti", "fi" como um glifo só) e o extrator de
+ * `helpers/pdf-text` devolve esse glifo como espaço: "E2Ez4fkof" saía
+ * "E2Ez4 of" e o E7 caía quando o sorteio juntava as duas letras. Dígito não
+ * forma ligadura, e o nome segue comparado inteiro no PDF.
+ */
 function uid(): string {
-  return Math.random().toString(36).slice(2, 8);
+  return `${Date.now() % 1_000_000}${Math.floor(Math.random() * 1000)}`;
 }
 
 /** `1234.5` -> `1.234,50` (o número como a proposta e o PDF o escreveriam). */

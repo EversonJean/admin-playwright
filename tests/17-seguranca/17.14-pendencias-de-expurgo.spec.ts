@@ -3,21 +3,17 @@ import { APIRequestContext, Browser, BrowserContext, Page, mergeTests } from '@p
 
 import { authTest, expect } from '../../fixtures/auth.fixture';
 import { superAdminTest } from '../../fixtures/super-admin.fixture';
-import {
-  SignupResult,
-  addSessionToContext,
-  createApiContext,
-  createBearerApiContext,
-  signupAndConfirm,
-} from '../../helpers/api-client';
+import { SignupResult, createApiContext, createBearerApiContext, signupAndConfirm } from '../../helpers/api-client';
 import { backdateRentalPickupDirect, expirePendingPurgePostponementDirect, pendingPurgeDirect } from '../../helpers/db-helper';
+import {
+  EnrolledOperator,
+  createEnrolledOperator,
+  loginOperatorPanelViaUi,
+  newPanelContext,
+  nextOperatorTotp,
+} from '../../helpers/platform-operators';
 import { apiTransitionRental, setupReservedRental } from '../../helpers/rental-preparation';
 import { apiErrorCodes, assertOk, readJson } from '../../helpers/response';
-import {
-  SUPER_ADMIN_PASSWORD,
-  loginSuperAdminViaApi,
-  reserveSuperAdminTotpCode,
-} from '../../helpers/super-admin-session';
 import { fakeAddress, fakeTenant } from '../../helpers/test-data';
 import { snack } from '../../helpers/ui';
 import { uid } from '../../helpers/whatsapp-flow';
@@ -239,18 +235,23 @@ async function apiPurgeHistory(api: APIRequestContext): Promise<PurgeHistoryItem
 }
 
 /**
- * Painel do Super Admin numa sessão própria (login com o desafio MFA), aberto
- * na tela "Pendências". Quem chama fecha o contexto.
+ * Painel aberto na tela "Pendências" por um operador criado pelo teste (Etapa
+ * 342, PLANO-ISOLAMENTO §7 ISO-E), pela tela de login com o desafio do app.
+ * Desde a Etapa 339 (§4 ISO-B) o painel tem cookie próprio, e o login avulso do
+ * semeado derrubaria a sessão que o `superAdminApi` deste e dos outros specs
+ * usa (uma sessão por operador). Quem chama fecha o contexto.
  */
-async function openPendingActionsAsSuperAdmin(browser: Browser): Promise<{ page: Page; context: BrowserContext }> {
-  const anon = await createApiContext();
-  const tokens = await loginSuperAdminViaApi(anon).finally(() => anon.dispose());
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'pt-BR', timezoneId: 'America/Sao_Paulo' });
-  await addSessionToContext(context, tokens.refreshToken);
+async function openPendingActionsAsOperator(
+  browser: Browser,
+  superAdminApi: APIRequestContext,
+): Promise<{ page: Page; context: BrowserContext; operator: EnrolledOperator }> {
+  const operator = await createEnrolledOperator(superAdminApi);
+  const context = await newPanelContext(browser);
   const page = await context.newPage();
+  await loginOperatorPanelViaUi(page, operator);
   await page.goto(`${SUPER_ADMIN_URL}${PENDING_ACTIONS_ROUTE}`);
   await expect(page.getByTestId('pending-actions-page')).toBeVisible({ timeout: 30_000 });
-  return { page, context };
+  return { page, context, operator };
 }
 
 /** Marca a pendência na tabela do cartão (só `AwaitingApproval` tem a caixa). */
@@ -297,7 +298,7 @@ test.describe('Fluxo 17.14 — Pendências de expurgo do Super Admin', () => {
       expect((await pendingItem(superAdminApi, tenant.tenantId))?.status).toBe('AwaitingApproval');
 
       // O Super Admin aprova as duas pela tela, com a confirmação e o step-up.
-      const { page, context } = await openPendingActionsAsSuperAdmin(browser);
+      const { page, context, operator } = await openPendingActionsAsOperator(browser, superAdminApi);
       try {
         const card = page.getByTestId(`pending-action-${CARD_KEY}`);
         await expect(card).toBeVisible();
@@ -315,9 +316,8 @@ test.describe('Fluxo 17.14 — Pendências de expurgo do Super Admin', () => {
         await expect(message).toContainText('Não dá para desfazer');
         await page.getByTestId('confirm-ok').click();
 
-        const code = await reserveSuperAdminTotpCode();
-        await page.getByTestId('step-up-password').fill(SUPER_ADMIN_PASSWORD);
-        await page.getByTestId('step-up-mfa-code').fill(code);
+        await page.getByTestId('step-up-password').fill(operator.password);
+        await page.getByTestId('step-up-mfa-code').fill(await nextOperatorTotp(operator));
         const approved = page.waitForResponse(
           (r) => r.url().includes('/api/super-admin/purges/approve') && r.request().method() === 'POST',
         );
@@ -420,7 +420,7 @@ test.describe('Fluxo 17.14 — Pendências de expurgo do Super Admin', () => {
 
       // Pela tela: o botão fica desabilitado até o motivo ter 8 caracteres.
       const until = utcIsoDate(7);
-      const { page, context } = await openPendingActionsAsSuperAdmin(browser);
+      const { page, context } = await openPendingActionsAsOperator(browser, superAdminApi);
       try {
         await selectItem(page, item.pendingPurgeId);
         await page.getByTestId(`pending-action-postpone-${CARD_KEY}`).click();
@@ -491,9 +491,12 @@ test.describe('Fluxo 17.14 — Pendências de expurgo do Super Admin', () => {
       ],
       ['GET purges/history', await authApi.get('/api/super-admin/purges/history')],
     ] as const;
+    // Etapa 339 (PLANO-ISOLAMENTO §4 ISO-B regra 3): o token da empresa é
+    // recusado na autenticação das rotas do painel, 401 antes de qualquer
+    // permission (era 403 `Auth.PermissionDenied`; o título ficou, citado no
+    // cenário).
     for (const [label, res] of responses) {
-      expect(res.status(), `${label} pelo Owner do tenant`).toBe(403);
-      expect(await apiErrorCodes(res), label).toContain('Auth.PermissionDenied');
+      expect(res.status(), `${label} pelo Owner do tenant (§4 regra 3)`).toBe(401);
     }
 
     // Nem com um token de step-up do próprio tenant a aprovação passa.
@@ -501,6 +504,6 @@ test.describe('Fluxo 17.14 — Pendências de expurgo do Super Admin', () => {
       headers: { [STEP_UP_HEADER]: 'token-qualquer' },
       data: { ids },
     });
-    expect(withHeader.status()).toBe(403);
+    expect(withHeader.status(), 'aprovação com step-up do tenant (§4 regra 3)').toBe(401);
   });
 });

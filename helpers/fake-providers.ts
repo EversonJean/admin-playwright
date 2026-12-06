@@ -5,8 +5,11 @@ import { request as createApiRequest, APIRequestContext } from '@playwright/test
  * Cada provider expoe o mesmo contrato `_control/*` definido em
  * `fake-providers/shared/src/server-base.ts`.
  *
- * IMPORTANTE: `clearInbox()` deve ser chamado no `beforeEach` dos specs que
- * inspecionam outbound (especs paralelos rodam contra o MESMO fake server).
+ * [ALERTA] Specs paralelos rodam contra o MESMO fake server: `clear()` apaga o
+ * inbox de todos, inclusive o envio que outro spec ainda esta esperando (17.11
+ * E144 caiu assim pelo `clear()` do 11.2, e2e do PLANO-ISOLAMENTO). Recorte o
+ * inbox por `since` + `path`/`tenantId`/dado unico do teste; `clear()` so em
+ * spec que roda sozinho (`mode: 'serial'` nao basta, ele so serializa o arquivo).
  */
 
 const URLS = {

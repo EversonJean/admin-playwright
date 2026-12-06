@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { APIRequestContext } from '@playwright/test';
+import { APIRequestContext, APIResponse } from '@playwright/test';
 
-import { createApiContext, readRefreshCookie } from './api-client';
+import { createApiContext, CSRF_HEADER } from './api-client';
 import { msUntilTimeStep, totpCode, totpTimeStep } from './totp';
 
 /**
@@ -27,6 +27,14 @@ import { msUntilTimeStep, totpCode, totpTimeStep } from './totp';
  *
  * O Super Admin não tem "dispositivo de confiança" (o back nunca o emite para
  * esse papel), então o cookie não é saída aqui.
+ *
+ * Etapa 339 (PLANO-ISOLAMENTO-DE-TENANT-E-SUPER-ADMIN §4 ISO-B): a sessão do
+ * painel tem base própria, `/api/super-admin/auth`, cookie próprio
+ * (`recreativo_platform_refresh`) e access token de 10 min. Uma sessão por
+ * operador: login novo revoga as outras famílias e gira o `SecurityStamp`, então
+ * o token cacheado se RENOVA pelo refresh (que não derruba ninguém) e só loga de
+ * novo quando o refresh é recusado; o login avulso (`loginSuperAdminViaApi`)
+ * passa a ser a sessão do cache, porque derrubou a anterior.
  */
 
 export const SUPER_ADMIN_EMAIL = 'superadmin@dev.local';
@@ -36,9 +44,14 @@ export const SUPER_ADMIN_TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 
 export interface SuperAdminTokens {
   accessToken: string;
-  /** Valor do cookie `recreativo_refresh` do login (Etapa 232). */
+  /** Valor do cookie `recreativo_platform_refresh` do login (Etapa 339). */
   refreshToken: string;
 }
+
+/** Base da sessão do painel (Etapa 339). */
+export const PLATFORM_AUTH_BASE = '/api/super-admin/auth';
+/** Cookie de refresh do painel (`Path=/api/super-admin/auth`). */
+export const PLATFORM_REFRESH_COOKIE = 'recreativo_platform_refresh';
 
 interface CachedSession extends SuperAdminTokens {
   /** Processo pai dos workers: a sessão vale só para a execução que a criou. */
@@ -82,8 +95,11 @@ export async function getSuperAdminTokens(): Promise<SuperAdminTokens> {
 
     const api = await createApiContext();
     try {
-      const tokens = await loginWithState(api, state);
-      state.session = { ...tokens, runId: process.ppid, expiresAtMs: jwtExpiresAtMs(tokens.accessToken) };
+      // Renovar pelo refresh não derruba a sessão que outro worker ainda usa.
+      const tokens =
+        (cached && cached.runId === process.ppid ? await refreshPlatformSession(api, cached.refreshToken) : null) ??
+        (await loginWithState(api, state));
+      remember(state, tokens);
       return tokens;
     } finally {
       await api.dispose();
@@ -92,11 +108,69 @@ export async function getSuperAdminTokens(): Promise<SuperAdminTokens> {
 }
 
 /**
+ * Renova a sessão do painel pelo cookie (`POST /api/super-admin/auth/refresh`,
+ * com `X-CSRF`). Recusado (família revogada, ociosa ou no teto de 12 h): `null`.
+ */
+export async function refreshPlatformSession(
+  api: APIRequestContext,
+  refreshToken: string,
+): Promise<SuperAdminTokens | null> {
+  const res = await api.post(`${PLATFORM_AUTH_BASE}/refresh`, {
+    headers: { ...CSRF_HEADER, Cookie: `${PLATFORM_REFRESH_COOKIE}=${refreshToken}` },
+  });
+  if (!res.ok()) return null;
+  const body = payloadOf(await res.json());
+  return { accessToken: String(body.accessToken), refreshToken: readPlatformRefreshCookie(res) };
+}
+
+/** Valor do cookie de refresh do painel no `Set-Cookie` de login, MFA ou refresh. */
+export function readPlatformRefreshCookie(res: APIResponse): string {
+  const prefix = `${PLATFORM_REFRESH_COOKIE}=`;
+  const header = res
+    .headersArray()
+    .find((h) => h.name.toLowerCase() === 'set-cookie' && h.value.startsWith(prefix));
+  const value = header?.value.slice(prefix.length).split(';')[0] ?? '';
+  if (value === '') {
+    throw new Error(`Resposta de ${res.url()} sem o cookie ${PLATFORM_REFRESH_COOKIE}`);
+  }
+  return value;
+}
+
+/**
+ * `POST /api/super-admin/auth/step-up` do Super Admin semeado: senha e o TOTP
+ * reservado (`reserveSuperAdminTotpCode`). Devolve o token do header
+ * `X-Step-Up-Token` da ação (`operator.invite`, `tenant.impersonate`, ...).
+ */
+export async function apiPlatformStepUp(
+  api: APIRequestContext,
+  password: string,
+  action: string,
+  mfaCode: string,
+): Promise<string> {
+  const res = await api.post(`${PLATFORM_AUTH_BASE}/step-up`, {
+    data: { password, action, mfaCode, backupCode: null },
+  });
+  if (!res.ok()) {
+    throw new Error(`Step-up do painel falhou (${res.status()}): ${await res.text()}`);
+  }
+  return String(payloadOf(await res.json()).stepUpToken);
+}
+
+function remember(state: SessionState, tokens: SuperAdminTokens): void {
+  state.session = { ...tokens, runId: process.ppid, expiresAtMs: jwtExpiresAtMs(tokens.accessToken) };
+}
+
+/**
  * Login novo do Super Admin (senha + desafio MFA), fora do cache: para o spec
  * que precisa de uma sessão própria. Gasta um período TOTP.
  */
 export async function loginSuperAdminViaApi(api: APIRequestContext): Promise<SuperAdminTokens> {
-  return withState((state) => loginWithState(api, state));
+  return withState(async (state) => {
+    const tokens = await loginWithState(api, state);
+    // O login derrubou a sessão do cache (uma por operador): esta passa a ser ela.
+    remember(state, tokens);
+    return tokens;
+  });
 }
 
 /**
@@ -109,7 +183,7 @@ export async function reserveSuperAdminTotpCode(): Promise<string> {
 }
 
 async function loginWithState(api: APIRequestContext, state: SessionState): Promise<SuperAdminTokens> {
-  const loginRes = await api.post('/api/auth/login', {
+  const loginRes = await api.post(`${PLATFORM_AUTH_BASE}/login`, {
     data: { email: SUPER_ADMIN_EMAIL, password: SUPER_ADMIN_PASSWORD },
   });
   if (!loginRes.ok()) {
@@ -119,13 +193,13 @@ async function loginWithState(api: APIRequestContext, state: SessionState): Prom
 
   // Sem desafio (seed antigo, sem TOTP): a sessão já veio.
   if (login.mfaRequired !== true) {
-    return { accessToken: String(login.accessToken), refreshToken: readRefreshCookie(loginRes) };
+    return { accessToken: String(login.accessToken), refreshToken: readPlatformRefreshCookie(loginRes) };
   }
 
   let lastError = '';
   for (let attempt = 1; attempt <= MFA_VERIFY_ATTEMPTS; attempt++) {
     const code = await reserveTotpCode(state);
-    const verifyRes = await api.post('/api/auth/mfa/verify', {
+    const verifyRes = await api.post(`${PLATFORM_AUTH_BASE}/mfa/verify`, {
       data: {
         mfaSessionToken: login.mfaSessionToken,
         method: 'Totp',
@@ -135,7 +209,7 @@ async function loginWithState(api: APIRequestContext, state: SessionState): Prom
     });
     if (verifyRes.ok()) {
       const verified = payloadOf(await verifyRes.json());
-      return { accessToken: String(verified.accessToken), refreshToken: readRefreshCookie(verifyRes) };
+      return { accessToken: String(verified.accessToken), refreshToken: readPlatformRefreshCookie(verifyRes) };
     }
     lastError = `${verifyRes.status()}: ${await verifyRes.text()}`;
     // Só código recusado (período já gasto) merece outra tentativa.

@@ -1,7 +1,27 @@
+import type { APIRequestContext } from '@playwright/test';
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
 import { smokeRoute } from '../../helpers/smoke';
-import { apiCompleteOnboarding } from '../../helpers/api-entities';
+import { apiCompleteOnboarding, apiSetCompanyDocument } from '../../helpers/api-entities';
+import { STEP_UP_HEADER } from '../../helpers/external-calendar';
 import { fakeAsaas } from '../../helpers/fake-providers';
+import { superAdminStepUp } from '../../helpers/platform-operators';
+import { seededPanelApi } from '../../helpers/platform-panel';
+import { assertOk, readJson } from '../../helpers/response';
+
+interface TenantInvoiceRow {
+  id: string;
+  amount: number;
+  status: string;
+  asaasPaymentId?: string | null;
+}
+
+/** Faturas da empresa (`GET /api/billing/invoices`), lista ou página. */
+async function tenantInvoices(api: APIRequestContext): Promise<TenantInvoiceRow[]> {
+  const res = await api.get('/api/billing/invoices');
+  await assertOk(res, 'GET /api/billing/invoices');
+  const data = await readJson<TenantInvoiceRow[] | { items: TenantInvoiceRow[] }>(res);
+  return Array.isArray(data) ? data : (data.items ?? []);
+}
 
 /**
  * Fluxo: 16.3 — Cobrança Asaas (webhook + faturas)
@@ -124,5 +144,59 @@ test.describe('Fluxo 16.3 — Cobrança Asaas', () => {
       accessToken: 'wrong-token',
     });
     expect(wrongTokenRes.backStatus).toBe(401);
+  });
+
+  test('E36 @flow a cobrança emitida pelo painel e o aviso do Asaas sobre ela viram uma fatura só, que passa a "Paga" (CF-01 e CF-03)', async ({
+    authApi,
+    tenant,
+  }) => {
+    // PLANO-ISOLAMENTO-DE-TENANT-E-SUPER-ADMIN §5 (Etapa 340): o painel emite
+    // a cobrança; o PAYMENT_CREATED que o Asaas manda sobre o mesmo pagamento
+    // não cria uma segunda fatura, e o PAYMENT_CONFIRMED marca a mesma como paga.
+    await apiSetCompanyDocument(authApi);
+    const amount = 187.45;
+    const dueDate = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
+
+    const saApi = await seededPanelApi();
+    let issued: { invoiceId: string; asaasPaymentId: string | null; status: string };
+    try {
+      const res = await saApi.post(`/api/super-admin/tenants/${tenant.tenantId}/invoices`, {
+        headers: { [STEP_UP_HEADER]: await superAdminStepUp(saApi, 'tenant.invoice.issue') },
+        data: { amount, dueDate, paymentMethod: 'Pix', description: `E2E E36 ${Date.now()}` },
+      });
+      await assertOk(res, 'POST /api/super-admin/tenants/{id}/invoices');
+      issued = await readJson(res);
+    } finally {
+      await saApi.dispose();
+    }
+    expect(issued.asaasPaymentId, 'a cobrança emitida leva o pagamento do Asaas').toBeTruthy();
+    const paymentId = issued.asaasPaymentId!;
+
+    // O aviso de criação do Asaas chega depois da emissão: a fatura continua uma só.
+    const created = await fakeAsaas.triggerWebhook({
+      event: 'PAYMENT_CREATED',
+      paymentId,
+      accessToken: 'fake-asaas-webhook-token-e2e',
+    });
+    expect(created.backStatus, 'PAYMENT_CREATED aceito').toBe(200);
+
+    const confirmed = await fakeAsaas.triggerWebhook({
+      event: 'PAYMENT_CONFIRMED',
+      paymentId,
+      accessToken: 'fake-asaas-webhook-token-e2e',
+    });
+    expect(confirmed.backStatus, 'PAYMENT_CONFIRMED aceito').toBe(200);
+
+    await expect
+      .poll(
+        async () => {
+          const rows = (await tenantInvoices(authApi)).filter((i) => i.asaasPaymentId === paymentId);
+          return rows.map((i) => `${i.id}:${i.status}`);
+        },
+        { message: 'uma fatura só, a emitida pelo painel, paga', timeout: 15_000, intervals: [300, 500, 1_000] },
+      )
+      .toEqual([`${issued.invoiceId}:Paid`]);
+    const sameAmount = (await tenantInvoices(authApi)).filter((i) => Math.abs(i.amount - amount) < 0.01);
+    expect(sameAmount, 'nenhuma fatura a mais com o mesmo valor').toHaveLength(1);
   });
 });

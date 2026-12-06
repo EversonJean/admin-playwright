@@ -1,6 +1,11 @@
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
 import { smokeRoute } from '../../helpers/smoke';
 import { apiCompleteOnboarding } from '../../helpers/api-entities';
+import { createApiContext, loginViaApi } from '../../helpers/api-client';
+import { emailsTo, waitEmails } from '../../helpers/platform-operators';
+import { signupCompany } from '../../helpers/platform-panel';
+import { apiErrorCodes, assertOk, unwrapList } from '../../helpers/response';
+import { snack } from '../../helpers/ui';
 
 /**
  * Fluxo: 1.3 — Convidar equipe interna
@@ -81,4 +86,80 @@ test.describe('Fluxo 1.3 — Convidar equipe interna', () => {
       await ctx.close();
     }
   });
+
+  /**
+   * E12 (PLANO-ISOLAMENTO-DE-TENANT-E-SUPER-ADMIN §9 ISO-G item 2, Etapa 344;
+   * cenário 1.3 CF-04): o e-mail com conta em OUTRA empresa responde como um
+   * convite novo, o convite fica pendente na lista e o convidado recebe "Você já
+   * tem conta no Recreativo", sem link de aceite. O gestor não descobre a conta.
+   */
+  test('E12 @flow convite para e-mail com conta em outra empresa aparece como enviado e fica pendente; o convidado recebe "Você já tem conta no Recreativo" sem link (CF-04)', async ({
+    authPage,
+    authApi,
+  }) => {
+    const other = await signupCompany();
+    const since = Date.now() - 1_000;
+
+    await authPage.goto('/app/users/invites');
+    await authPage.getByTestId('invitations-new-email').fill(other.email);
+    await authPage.getByTestId('invitations-new-submit').click();
+    await expect(snack(authPage, `Convite criado para ${other.email}`)).toBeVisible({ timeout: 15_000 });
+
+    const row = authPage.getByTestId('invitations-list').locator('li').filter({ hasText: other.email });
+    await expect(row, 'o convite entra na lista').toHaveCount(1);
+    await expect(row).toContainText('Pendente');
+
+    const listed = await authApi.get('/api/invitations');
+    await assertOk(listed, 'GET /api/invitations');
+    const invitations = await unwrapList<{ email: string; status: string }>(listed);
+    expect(
+      invitations.find((i) => i.email.toLowerCase() === other.email.toLowerCase())?.status,
+      'o convite fica pendente',
+    ).toBe('Pending');
+
+    const [mail] = await waitEmails(other.email, ACCOUNT_EXISTS_SUBJECT, since);
+    expect(mail!.bodyHtml, 'o e-mail não traz link de aceite').not.toMatch(/href=/i);
+    expect(mail!.bodyHtml).not.toContain('accept-invitation');
+    const regularInvites = (await emailsTo(other.email, since)).filter((e) => e.subject.startsWith('Convite para o Recreativo'));
+    expect(regularInvites, 'nenhum convite com link vai para quem já tem conta').toHaveLength(0);
+
+    // Nada muda na conta que a pessoa já tem.
+    const api = await createApiContext();
+    try {
+      await loginViaApi(api, other.email, other.password);
+    } finally {
+      await api.dispose();
+    }
+  });
+
+  /**
+   * E12 (§9 ISO-G item 2; cenário 1.3 CE-02): o e-mail de um usuário desta
+   * empresa segue recusado com "Este email já está cadastrado no sistema." e
+   * nenhum convite nasce.
+   */
+  test('E12 @flow convite para e-mail de usuário da própria empresa mostra o aviso e não cria convite (CE-02)', async ({
+    authPage,
+    authApi,
+    tenant,
+  }) => {
+    await authPage.goto('/app/users/invites');
+    await authPage.getByTestId('invitations-new-email').fill(tenant.email);
+    await authPage.getByTestId('invitations-new-submit').click();
+    await expect(snack(authPage, EMAIL_ALREADY_REGISTERED)).toBeVisible({ timeout: 15_000 });
+    await expect(
+      authPage.getByTestId('invitations-page').locator('li').filter({ hasText: tenant.email }),
+      'nenhum convite na lista',
+    ).toHaveCount(0);
+
+    const res = await authApi.post('/api/invitations', { data: { email: tenant.email, role: 'Manager' } });
+    expect(res.status()).toBe(409);
+    expect(await apiErrorCodes(res)).toContain('Invitation.EmailAlreadyRegistered');
+    const listed = await authApi.get('/api/invitations');
+    await assertOk(listed, 'GET /api/invitations');
+    const invitations = await unwrapList<{ email: string }>(listed);
+    expect(invitations.some((i) => i.email.toLowerCase() === tenant.email.toLowerCase())).toBe(false);
+  });
 });
+
+const ACCOUNT_EXISTS_SUBJECT = 'Você já tem conta no Recreativo';
+const EMAIL_ALREADY_REGISTERED = 'Este email já está cadastrado no sistema.';

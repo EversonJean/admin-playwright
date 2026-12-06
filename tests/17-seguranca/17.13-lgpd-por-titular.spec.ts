@@ -463,10 +463,22 @@ test.describe('Fluxo 17.13 — LGPD por titular (SEG-L)', () => {
     await expect(authPage.getByTestId('step-up-password'), 'o pedido de senha abre').toBeVisible();
     await authPage.getByTestId('step-up-cancel').click();
     await expect(authPage.getByTestId('data-subjects-found'), 'a tela segue com o titular').toBeVisible();
-    expect(
-      (await apiFindSubject(authApi, { phone: subject.phone.local })).totalRecords,
-      'cancelar a senha não anonimizou nada',
-    ).toBe(before.totalRecords);
+    // [ALERTA] Igualdade exata no total era instável: o titular segue ganhando
+    // registro depois do seed (e-mail da festa aceita gravado no log pelo envio
+    // assíncrono; o seed só espera o primeiro), e o total subia de 14 para 15
+    // sem ninguém anonimizar. Anonimizar redige telefone e e-mail e tira o
+    // registro da busca, então "nada anonimizado" é: nenhuma categoria encolheu
+    // e o cadastro segue com o nome original.
+    const afterCancel = await apiFindSubject(authApi, { phone: subject.phone.local });
+    expect(afterCancel.totalRecords, 'cancelar a senha não anonimizou nada').toBeGreaterThanOrEqual(before.totalRecords);
+    for (const record of before.records) {
+      expect(countOf(afterCancel.records, record.key), `cancelar a senha manteve ${record.key}`).toBeGreaterThanOrEqual(
+        record.count,
+      );
+    }
+    const clientRes = await authApi.get(`/api/clients/${subject.client.id}`);
+    await assertOk(clientRes, 'GET /api/clients/{id}');
+    expect((await readJson<{ name: string }>(clientRes)).name, 'o cliente não foi redigido').not.toBe(REDACTED_NAME);
 
     // Com a senha: a tela mostra o total anonimizado.
     await authPage.getByTestId('data-subjects-anonymize').click();

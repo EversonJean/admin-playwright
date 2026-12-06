@@ -80,6 +80,9 @@ test.describe('Fluxo 1.8 — Bloqueio de usuário', () => {
         await page.getByTestId(`users-block-${managerRow.id}`).click();
         await expect(page.getByTestId('confirm-title')).toBeVisible();
         await page.getByTestId('confirm-cancel').click();
+        // O diálogo fechado fica no DOM durante a animação de saída: abrir o
+        // próximo antes disso deixa dois `confirm-ok` e o clique cai no strict mode.
+        await expect(page.getByTestId('confirm-ok'), 'diálogo cancelado fechou').toHaveCount(0);
         expect((await userByEmail(authApi, manager.email)).status, 'cancelar não bloqueia').toBe('Active');
 
         const blocked = page.waitForResponse(
@@ -89,6 +92,7 @@ test.describe('Fluxo 1.8 — Bloqueio de usuário', () => {
         await page.getByTestId('confirm-ok').click();
         expect((await blocked).status(), 'PUT status Blocked').toBeLessThan(300);
         await expect(page.getByTestId(`users-unblock-${managerRow.id}`)).toBeVisible();
+        await expect(page.getByTestId('confirm-ok'), 'diálogo do bloqueio fechou').toHaveCount(0);
 
         // A sessão aberta do Manager cai no request seguinte e o login é recusado.
         expect((await manager.api.get('/api/clients?pageSize=1')).status(), 'sessão do Manager depois').toBe(401);

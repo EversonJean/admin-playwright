@@ -40,6 +40,19 @@ export function execSql(sql: string): string {
 }
 
 /**
+ * Vence os códigos de troca da impersonação ainda não usados de uma empresa
+ * (`ImpersonationHandoffs.ExpiresAt` no passado), para o caso "código vencido"
+ * sem esperar os 60 s (PLANO-ISOLAMENTO §6 ISO-D; cenário 16.14 CE-04).
+ */
+export function expireImpersonationHandoffsDirect(tenantId: string): void {
+  const safeId = tenantId.replace(/'/g, "''");
+  execSql(
+    `UPDATE "ImpersonationHandoffs" SET "ExpiresAt" = now() - interval '5 minutes' ` +
+      `WHERE "TenantId" = '${safeId}' AND "ConsumedAt" IS NULL;`,
+  );
+}
+
+/**
  * Marca o usuário como ativo direto no banco — usado após signup nos testes
  * E2E pra pular a etapa de verificação por email. O signup cria User com
  * Status='PendingEmailVerification'; aqui força pra 'Active', que é o estado
@@ -1111,6 +1124,25 @@ export function backdateEventNotificationsDirect(eventId: string, titles: string
   `);
 }
 
+/**
+ * Aviso não lido no sino do usuário (`Notifications`, status `Unread` = 1, tipo
+ * `EventUpcoming` = 4, sem festa de contexto). Para o spec que precisa do
+ * contador do sino sem montar o fluxo que gera o aviso (troca de usuário na
+ * mesma aba, PLANO-ISOLAMENTO-DE-TENANT-E-SUPER-ADMIN E9).
+ */
+export function seedUnreadNotificationDirect(tenantId: string, userId: string, title: string): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeUser = userId.replace(/'/g, "''");
+  execSql(`
+    INSERT INTO "Notifications"
+      ("Id", "TenantId", "RecipientUserId", "Type", "Status", "Title", "Message",
+       "CreatedAt", "UpdatedAt", "IsDeleted", "RequiresAcknowledgement")
+    VALUES
+      (gen_random_uuid(), '${safeTenant}', '${safeUser}', 4, 1, ${unicodeSqlLiteral(title)},
+       'Aviso semeado pelo e2e.', now(), now(), false, false);
+  `);
+}
+
 /** Quantos avisos o usuário tem sobre a festa (o colaborador inativo não loga para ler o sino). */
 export function countUserEventNotificationsDirect(userId: string, eventId: string): number {
   const safeUser = userId.replace(/'/g, "''");
@@ -1350,6 +1382,46 @@ export function tenantRowCountDirect(tenantId: string, table: string): number {
   const safeTenant = tenantId.replace(/'/g, "''");
   const safeTable = table.replace(/"/g, '');
   return parseInt(execSql(`SELECT COUNT(*) FROM "${safeTable}" WHERE "TenantId" = '${safeTenant}';`), 10);
+}
+
+/**
+ * A empresa-isca semeada no boot do E2E (`E2ECanaryTenantSeeder`, PLANO-ISOLAMENTO
+ * §11 regra 1) e o e-mail do dono dela, que tem o marcador; `undefined` sem isca.
+ */
+export function canaryTenantDirect(): { tenantId: string; ownerEmail: string } | undefined {
+  const row = execSql(
+    `SELECT t."Id" || '|' || u."Email" FROM "Tenants" t JOIN "Users" u ON u."TenantId" = t."Id" ` +
+      `WHERE t."IsCanary" = true ORDER BY u."CreatedAt" LIMIT 1;`,
+  );
+  if (!row) return undefined;
+  const [tenantId, ownerEmail] = row.split('|');
+  return { tenantId: tenantId!, ownerEmail: ownerEmail! };
+}
+
+/**
+ * Ids dos `SecurityEvent` de um tipo (o nome do enum, gravado como texto) de uma
+ * empresa a partir de um instante, do mais antigo ao mais novo.
+ */
+export function securityEventIdsDirect(tenantId: string, eventType: string, sinceIso: string): string[] {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeType = eventType.replace(/'/g, "''");
+  const safeSince = sinceIso.replace(/'/g, "''");
+  const out = execSql(
+    `SELECT "Id" FROM "SecurityEvents" WHERE "TenantId" = '${safeTenant}' AND "EventType" = '${safeType}' ` +
+      `AND "CreatedAt" >= '${safeSince}'::timestamptz ORDER BY "CreatedAt";`,
+  );
+  return out ? out.split(/\r?\n/).filter(Boolean) : [];
+}
+
+/** A reivindicação de um consumidor do `IWorkLedger` (`ProcessedMessages`) para uma mensagem. */
+export function processedMessageExistsDirect(messageId: string, consumer: string): boolean {
+  const safeId = messageId.replace(/'/g, "''");
+  const safeConsumer = consumer.replace(/'/g, "''");
+  return (
+    execSql(
+      `SELECT COUNT(*) FROM "ProcessedMessages" WHERE "MessageId" = '${safeId}' AND "Consumer" = '${safeConsumer}';`,
+    ) !== '0'
+  );
 }
 
 /**

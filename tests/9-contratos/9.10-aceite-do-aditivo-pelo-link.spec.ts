@@ -25,6 +25,7 @@ import { apiGetPaymentPlan, createPublicApiContext } from '../../helpers/api-eve
 import { expireAddendumLinkDirect } from '../../helpers/db-helper';
 import { assertOk, readJson, unwrapList } from '../../helpers/response';
 import { loginAsRole, openSessionPage } from '../../helpers/setup-flows';
+import { apiRunWorkerNow } from '../../helpers/workers';
 import { snack } from '../../helpers/ui';
 
 /**
@@ -547,10 +548,8 @@ test.describe('Fluxo 9.10 — Aceite do aditivo pelo link', () => {
 
     // A validade no passado (SQL) e "rodar agora" do worker no Super Admin.
     expireAddendumLinkDirect(id);
-    await assertOk(
-      await superAdminApi.post('/api/super-admin/workers/AddendumExpiryWorker/run-now'),
-      'POST run-now AddendumExpiryWorker',
-    );
+    // Etapa 340 (PLANO-ISOLAMENTO §5 ISO-C): o run-now pede step-up do painel.
+    await apiRunWorkerNow(superAdminApi, 'AddendumExpiryWorker');
     await expect
       .poll(async () => (await apiGetAddendumState(authApi, id)).status, {
         message: 'o worker passa o aditivo a Expired',

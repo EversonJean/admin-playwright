@@ -1,13 +1,7 @@
 import { APIRequestContext } from '@playwright/test';
 
 import { expect, superAdminTest as test } from '../../fixtures/super-admin.fixture';
-import {
-  addSessionToContext,
-  apiStepUp,
-  createApiContext,
-  createBearerApiContext,
-  signupAndConfirm,
-} from '../../helpers/api-client';
+import { createApiContext, createBearerApiContext, signupAndConfirm } from '../../helpers/api-client';
 import { apiCreateClient } from '../../helpers/api-entities';
 import {
   backdateTenantClosureDirect,
@@ -16,12 +10,14 @@ import {
   tenantClosureDirect,
   tenantRowCountDirect,
 } from '../../helpers/db-helper';
-import { assertOk, readJson } from '../../helpers/response';
 import {
-  SUPER_ADMIN_PASSWORD,
-  loginSuperAdminViaApi,
-  reserveSuperAdminTotpCode,
-} from '../../helpers/super-admin-session';
+  createEnrolledOperator,
+  loginOperatorPanelViaUi,
+  newPanelContext,
+  SUPER_ADMIN_URL,
+  superAdminStepUp,
+} from '../../helpers/platform-operators';
+import { assertOk, readJson } from '../../helpers/response';
 import { fakeTenant } from '../../helpers/test-data';
 
 /**
@@ -39,10 +35,11 @@ import { fakeTenant } from '../../helpers/test-data';
  * criada pelo próprio teste.
  */
 
-const SUPER_ADMIN_URL = process.env.SUPER_ADMIN_URL ?? 'http://localhost:4201';
 const KIND = 'TenantPurge';
 const CARD_KEY = `purge.${KIND}`;
 const STEP_UP_ACTION = 'privacy.retention.purge';
+/** `SuperAdminTenantClosuresAppService.ProcessExpiredStepUpAction` (Etapa 340). */
+const PROCESS_EXPIRED_STEP_UP = 'tenant_closure.process_expired';
 const STEP_UP_HEADER = 'X-Step-Up-Token';
 
 const DETECTION_TIMEOUT = 240_000;
@@ -119,8 +116,11 @@ test.describe('Fluxo 17.15 — Purga de empresa aprovada', () => {
     const pendingClosure = tenantClosureDirect(company.tenantId);
     expect(pendingClosure?.status, 'encerramento pedido').toBe('PendingGracePeriod');
     expireTenantClosureGraceDirect(pendingClosure!.id);
+    // Etapa 340 (PLANO-ISOLAMENTO §5 ISO-C): toda mutação do painel pede step-up.
     await assertOk(
-      await superAdminApi.post('/api/super-admin/tenant-closures/process-expired'),
+      await superAdminApi.post('/api/super-admin/tenant-closures/process-expired', {
+        headers: { [STEP_UP_HEADER]: await superAdminStepUp(superAdminApi, PROCESS_EXPIRED_STEP_UP) },
+      }),
       'POST /api/super-admin/tenant-closures/process-expired',
     );
     expect(tenantClosureDirect(company.tenantId)?.status, 'carência vencida: fechada').toBe('Closed');
@@ -144,13 +144,14 @@ test.describe('Fluxo 17.15 — Purga de empresa aprovada', () => {
     expect(item!.tenantName, 'o nome da empresa').toBe(fake.companyName);
     expect(item!.targetLabel ?? '', 'a data do fechamento').toMatch(/^Encerrada em \d{2}\/\d{2}\/\d{4}$/);
 
-    // A tela de pendências mostra a empresa pelo nome.
-    const login = await createApiContext();
-    const tokens = await loginSuperAdminViaApi(login).finally(() => login.dispose());
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'pt-BR', timezoneId: 'America/Sao_Paulo' });
+    // A tela de pendências mostra a empresa pelo nome. Entra um operador criado
+    // pelo teste (Etapa 342, §7 ISO-E): o painel tem cookie próprio (Etapa 339)
+    // e o login avulso do semeado derrubaria a sessão dos outros specs.
+    const operator = await createEnrolledOperator(superAdminApi);
+    const context = await newPanelContext(browser);
     try {
-      await addSessionToContext(context, tokens.refreshToken);
       const page = await context.newPage();
+      await loginOperatorPanelViaUi(page, operator);
       await page.goto(`${SUPER_ADMIN_URL}/super-admin/pending-actions`);
       await expect(page.getByTestId('pending-actions-page')).toBeVisible({ timeout: 30_000 });
       await expect(page.getByTestId(`pending-action-${CARD_KEY}`)).toBeVisible();
@@ -174,8 +175,8 @@ test.describe('Fluxo 17.15 — Purga de empresa aprovada', () => {
     expect(tenantRowCountDirect(company.tenantId, 'Clients'), 'sem aprovação, os clientes ficam').toBe(clientsBefore);
     expect(tenantClosureDirect(company.tenantId)?.status, 'sem aprovação, segue fechada').toBe('Closed');
 
-    // O Super Admin aprova, com step-up.
-    const stepUp = await apiStepUp(superAdminApi, SUPER_ADMIN_PASSWORD, STEP_UP_ACTION, await reserveSuperAdminTotpCode());
+    // O Super Admin aprova, com o step-up do painel (Etapa 339: base própria).
+    const stepUp = await superAdminStepUp(superAdminApi, STEP_UP_ACTION);
     const approved = await superAdminApi.post('/api/super-admin/purges/approve', {
       headers: { [STEP_UP_HEADER]: stepUp },
       data: { ids: [item!.pendingPurgeId] },

@@ -1,12 +1,7 @@
 import { APIRequestContext } from '@playwright/test';
 
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
-import {
-  addSessionToContext,
-  createApiContext,
-  createBearerApiContext,
-  signupNewTenant,
-} from '../../helpers/api-client';
+import { createBearerApiContext, signupNewTenant } from '../../helpers/api-client';
 import {
   apiCompleteOnboarding,
   apiCreateActivity,
@@ -23,9 +18,16 @@ import {
   setWhatsAppTemplateMetaIdDirect,
   whatsAppTemplateIdByNameDirect,
 } from '../../helpers/db-helper';
+import { STEP_UP_HEADER } from '../../helpers/external-calendar';
 import { InboxEntry, fakeWhatsApp } from '../../helpers/fake-providers';
+import { seededPanelApi } from '../../helpers/platform-panel';
+import {
+  createEnrolledOperator,
+  loginOperatorPanelViaUi,
+  newPanelContext,
+  superAdminStepUp,
+} from '../../helpers/platform-operators';
 import { apiErrorCodes, assertOk, readJson } from '../../helpers/response';
-import { loginSuperAdminViaApi } from '../../helpers/super-admin-session';
 import { uniqueMobilePhone } from '../../helpers/test-data';
 import { snack } from '../../helpers/ui';
 import {
@@ -448,9 +450,9 @@ test.describe('Fluxo 17.11 — WhatsApp pelo canal do tenant e modelos por WABA'
     enableWhatsAppFeaturesDirect(other.tenantId);
     const channelB = seedConnectedWhatsappTenantDirect(other.tenantId, [], { businessAccountId: `waba_b_${uid()}` });
 
-    const anon = await createApiContext();
-    const tokens = await loginSuperAdminViaApi(anon).finally(() => anon.dispose());
-    const superAdminApi = await createBearerApiContext(tokens.accessToken);
+    // Sessão do semeado pelo cache (Etapa 339: um login avulso derrubaria a
+    // sessão que os outros specs dividem).
+    const superAdminApi = await seededPanelApi();
     try {
       const name = `doc_cabecalho_${uid()}`;
       const created = await superAdminApi.post('/api/super-admin/whatsapp-templates', {
@@ -469,7 +471,10 @@ test.describe('Fluxo 17.11 — WhatsApp pelo canal do tenant e modelos por WABA'
       // A Meta atribuiu o id na conta da plataforma; a sincronização o aprova.
       setWhatsAppTemplateMetaIdDirect(templateId, `meta_tmpl_${templateId}`);
       const since = new Date().toISOString();
-      const synced = await superAdminApi.post(`/api/super-admin/whatsapp-templates/${templateId}/sync-approval`);
+      // Etapa 340 (PLANO-ISOLAMENTO §5 ISO-C): a sincronização pede step-up do painel.
+      const synced = await superAdminApi.post(`/api/super-admin/whatsapp-templates/${templateId}/sync-approval`, {
+        headers: { [STEP_UP_HEADER]: await superAdminStepUp(superAdminApi, 'whatsapp_template.sync_approval') },
+      });
       await assertOk(synced, 'POST sync-approval');
       expect((await readJson<{ status: string }>(synced)).status).toBe('Approved');
 
@@ -497,11 +502,13 @@ test.describe('Fluxo 17.11 — WhatsApp pelo canal do tenant e modelos por WABA'
         expect(uploads.length, `sessão de upload do exemplo com o token de ${channel.businessAccountId}`).toBeGreaterThan(0);
       }
 
-      // A lista do painel mostra o rótulo do cabeçalho.
-      const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'pt-BR', timezoneId: 'America/Sao_Paulo' });
+      // A lista do painel mostra o rótulo do cabeçalho, aberta por um operador
+      // criado pelo teste (Etapa 342, §7 ISO-E; o painel tem cookie próprio).
+      const operator = await createEnrolledOperator(superAdminApi);
+      const context = await newPanelContext(browser);
       try {
-        await addSessionToContext(context, tokens.refreshToken);
         const page = await context.newPage();
+        await loginOperatorPanelViaUi(page, operator);
         await page.goto(`${SUPER_ADMIN_URL}/super-admin/whatsapp-templates`);
         await page.getByTestId('whatsapp-templates-search').fill(name);
         await expect(page.getByTestId(`whatsapp-template-header-format-${templateId}`)).toHaveText(

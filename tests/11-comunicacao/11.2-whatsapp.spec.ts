@@ -45,8 +45,10 @@ test.describe('Fluxo 11.2 — WhatsApp', () => {
     // Canal do tenant com token + vinculo aprovado na WABA dele (Etapa 242).
     const channel = seedConnectedWhatsappTenantDirect(tenant.tenantId, [templateId]);
 
+    // Sem `fakeWhatsApp.clear()`: o inbox do fake e da maquina, e limpa-lo apagava
+    // o envio que outro spec em paralelo ainda esperava (17.11 E144, e2e do
+    // PLANO-ISOLAMENTO). O recorte e por `since` e pelo `phoneNumberId` do canal.
     const since = new Date().toISOString();
-    await fakeWhatsApp.clear();
 
     const phone = `+5541${String(Date.now()).slice(-8)}`;
     // Etapa 239 — o envio manual por telefone sem conversa exige contato

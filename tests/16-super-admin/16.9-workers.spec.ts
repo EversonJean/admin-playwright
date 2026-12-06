@@ -2,10 +2,19 @@ import { APIRequestContext, Browser, BrowserContext, Page, mergeTests } from '@p
 
 import { authTest, expect } from '../../fixtures/auth.fixture';
 import { superAdminTest } from '../../fixtures/super-admin.fixture';
-import { addSessionToContext, createApiContext } from '../../helpers/api-client';
+import { createApiContext } from '../../helpers/api-client';
+import {
+  answerPanelStepUp,
+  createEnrolledOperator,
+  EnrolledOperator,
+  loginOperatorPanelViaUi,
+  newPanelContext,
+  SUPER_ADMIN_URL,
+  superAdminStepUp,
+} from '../../helpers/platform-operators';
+import { STEP_UP_HEADER } from '../../helpers/external-calendar';
 import { apiErrorCodes, assertOk, unwrapList } from '../../helpers/response';
-import { loginSuperAdminViaApi } from '../../helpers/super-admin-session';
-import { apiListWorkers } from '../../helpers/workers';
+import { WORKER_RUN_NOW_STEP_UP, apiListWorkers } from '../../helpers/workers';
 
 /**
  * Fluxo: 16.9 — Workers da plataforma no Super Admin
@@ -21,12 +30,14 @@ import { apiListWorkers } from '../../helpers/workers';
  * desabilitado com o motivo, e o POST direto leva 409 `Workers.ManualRunNotAllowed`.
  *
  * E3: o usuário de tenant (Owner, quem criou a empresa) não abre a tela e leva
- * 403 no `GET /api/super-admin/workers` e no run-now; sem token, 401.
+ * 401 no `GET /api/super-admin/workers` e no run-now (era 403 até a Etapa 339,
+ * PLANO-ISOLAMENTO §4 ISO-B regra 3); sem token, 401.
+ *
+ * Desde a Etapa 340 (ISO-C §5) o run-now pede step-up `worker.run_now`.
  */
 
 const test = mergeTests(authTest, superAdminTest);
 
-const SUPER_ADMIN_URL = process.env.SUPER_ADMIN_URL ?? 'http://localhost:4201';
 const WORKERS_ROUTE = '/super-admin/workers';
 const MANUAL_JOB = 'WorkerHousekeepingWorker';
 const SCHEDULE_ONLY_JOB = 'PurgeExecutionWorker';
@@ -50,17 +61,25 @@ async function apiWorkerRuns(api: APIRequestContext, name: string): Promise<Work
   return unwrapList<WorkerRun>(res);
 }
 
-/** Painel do Super Admin numa sessão própria (login com o desafio MFA). Quem chama fecha o contexto. */
-async function openWorkersAsSuperAdmin(browser: Browser): Promise<{ page: Page; context: BrowserContext }> {
-  const anon = await createApiContext();
-  const tokens = await loginSuperAdminViaApi(anon).finally(() => anon.dispose());
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'pt-BR', timezoneId: 'America/Sao_Paulo' });
-  await addSessionToContext(context, tokens.refreshToken);
+/**
+ * Painel aberto por um operador criado pelo teste (Etapa 342, PLANO-ISOLAMENTO
+ * §7 ISO-E), pela tela de login com o desafio do app. Desde a Etapa 339 (§4
+ * ISO-B) o painel tem cookie próprio, e o login avulso do semeado derrubaria a
+ * sessão que os outros specs dividem (uma sessão por operador). Quem chama
+ * fecha o contexto.
+ */
+async function openWorkersAsOperator(
+  browser: Browser,
+  superAdminApi: APIRequestContext,
+): Promise<{ page: Page; context: BrowserContext; operator: EnrolledOperator }> {
+  const operator = await createEnrolledOperator(superAdminApi);
+  const context = await newPanelContext(browser);
   const page = await context.newPage();
+  await loginOperatorPanelViaUi(page, operator);
   await page.goto(`${SUPER_ADMIN_URL}${WORKERS_ROUTE}`);
   await expect(page.getByTestId('workers-page')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('workers-list')).toBeVisible({ timeout: 30_000 });
-  return { page, context };
+  return { page, context, operator };
 }
 
 test.describe('Fluxo 16.9 — Workers da plataforma', () => {
@@ -83,7 +102,7 @@ test.describe('Fluxo 16.9 — Workers da plataforma', () => {
       (await apiWorkerRuns(superAdminApi, MANUAL_JOB)).filter((r) => r.trigger === 'Manual').map((r) => r.id),
     );
 
-    const { page, context } = await openWorkersAsSuperAdmin(browser);
+    const { page, context, operator } = await openWorkersAsOperator(browser, superAdminApi);
     try {
       // D9: o executor de expurgo só roda pela agenda; o motivo está no tooltip.
       const blocked = page.getByTestId(`worker-run-now-${SCHEDULE_ONLY_JOB}`);
@@ -91,16 +110,22 @@ test.describe('Fluxo 16.9 — Workers da plataforma', () => {
       await expect(blocked).toBeDisabled();
       await page.getByTestId(`worker-run-now-reason-${SCHEDULE_ONLY_JOB}`).hover();
       await expect(page.locator('.mat-mdc-tooltip')).toContainText(SCHEDULE_ONLY_REASON);
-      const refused = await superAdminApi.post(`/api/super-admin/workers/${SCHEDULE_ONLY_JOB}/run-now`);
+      // Etapa 340 (ISO-C §5): sem o step-up a rota recusa antes (403
+      // `Auth.StepUpRequired`); com ele, a recusa da D9 vem antes de gastar o token.
+      const refused = await superAdminApi.post(`/api/super-admin/workers/${SCHEDULE_ONLY_JOB}/run-now`, {
+        headers: { [STEP_UP_HEADER]: await superAdminStepUp(superAdminApi, WORKER_RUN_NOW_STEP_UP) },
+      });
       expect(refused.status(), 'run-now de job só de agenda').toBe(409);
       expect(await apiErrorCodes(refused)).toContain('Workers.ManualRunNotAllowed');
 
-      // "Rodar agora" no job do grupo 1, com confirmação.
+      // "Rodar agora" no job do grupo 1, com confirmação e, desde a Etapa 340
+      // (ISO-C §5 regra 1), a "Confirmação de segurança" do painel.
       const runNow = page.getByTestId(`worker-run-now-${MANUAL_JOB}`);
       await expect(runNow).toBeEnabled();
       await runNow.click();
       await expect(page.getByTestId('confirm-title')).toHaveText('Rodar agora');
       await page.getByTestId('confirm-ok').click();
+      expect((await answerPanelStepUp(page, operator)).ok(), 'step-up worker.run_now').toBe(true);
       await expect(page.getByTestId(`worker-scheduled-${MANUAL_JOB}`)).toBeVisible({ timeout: 20_000 });
 
       // O worker consome o pedido no próximo despertar e grava a execução manual.
@@ -153,10 +178,13 @@ test.describe('Fluxo 16.9 — Workers da plataforma', () => {
       .toMatch(/^\/auth\//);
     await expect(authPage.getByTestId('workers-page')).toHaveCount(0);
 
+    // Etapa 339 (PLANO-ISOLAMENTO §4 ISO-B regra 3): o token da empresa é
+    // recusado na autenticação das rotas do painel, 401 e não mais 403 (o título
+    // ficou, citado no cenário).
     const list = await authApi.get('/api/super-admin/workers');
-    expect(list.status(), 'GET workers como Owner').toBe(403);
+    expect(list.status(), 'GET workers como Owner (§4 regra 3)').toBe(401);
     const runNow = await authApi.post(`/api/super-admin/workers/${MANUAL_JOB}/run-now`);
-    expect(runNow.status(), 'run-now como Owner').toBe(403);
+    expect(runNow.status(), 'run-now como Owner (§4 regra 3)').toBe(401);
 
     const anon = await createApiContext();
     try {

@@ -1,4 +1,4 @@
-import { acceptedEvents, noteEvents, superAdminLogin } from '../lib/builders';
+import { acceptedEvents, extraCompanies, noteEvents, superAdminLogin } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { noteClients, noteCollaborators, noteCompany, noteRoleUsers } from '../lib/notes';
 
@@ -43,6 +43,18 @@ export const governanceSeeds: FlowSeed[] = [
     run: async (lot) => {
       await noteRoleUsers(lot);
       noteEvents(lot, 'aceita', await acceptedEvents(lot));
+    },
+  },
+  {
+    flow: '14.6',
+    summary: 'A empresa do lote com dono, administrador, gestor e financeiro logáveis, mais duas empresas com dono logável e o acesso do Super Admin, para entrar na conta e conferir o aviso ao dono.',
+    run: async (lot) => {
+      noteCompany(lot);
+      await noteRoleUsers(lot);
+      superAdminLogin(lot);
+      lot.note('Super Admin', 'login na tabela "Como entrar" do lote');
+      (await extraCompanies(lot)).forEach((c, i) => lot.note(`Outra empresa ${i + 1}: ${c.name}`, `Login do dono: ${c.email} · Senha: ${c.password}`));
+      lot.note('Acessos da plataforma', 'começa vazia: cada acesso do Super Admin à empresa entra nela');
     },
   },
 ];

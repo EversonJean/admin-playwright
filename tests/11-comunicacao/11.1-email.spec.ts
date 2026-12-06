@@ -22,14 +22,17 @@ import { fakeEmail } from '../../helpers/fake-providers';
 base.describe('Fluxo 11.1 — Email', () => {
   // Etapa 236 (PLANO-SEGURANCA §SEG-F item 7, E102): a trilha de envios saiu de
   // `/api/email-logs` para `/api/super-admin/email-logs`. O tenant nao alcanca
-  // mais a rota antiga (404) nem a nova (403); o Super Admin le a nova.
+  // mais a rota antiga (404) nem a nova; o Super Admin le a nova.
+  // [NOTA] Desde a Etapa 339 (PLANO-ISOLAMENTO-DE-TENANT-E-SUPER-ADMIN §4 ISO-B
+  // regra 3) o token da empresa e recusado na autenticacao das rotas do painel:
+  // 401, nao mais o 403 da permission (o titulo ficou, citado no cenario).
   authTest(
     '@flow trilha de e-mails: tenant toma 404 na rota antiga e 403 na nova',
     async ({ authApi }) => {
       const old = await authApi.get('/api/email-logs');
       expect(old.status(), 'rota antiga /api/email-logs').toBe(404);
       const res = await authApi.get('/api/super-admin/email-logs');
-      expect(res.status(), 'tenant em /api/super-admin/email-logs').toBe(403);
+      expect(res.status(), 'tenant em /api/super-admin/email-logs (§4 regra 3)').toBe(401);
     },
   );
 

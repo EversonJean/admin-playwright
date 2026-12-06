@@ -18,10 +18,20 @@ base.describe('Fluxo 16.1 — Gestão de tenants (SuperAdmin)', () => {
   });
 
   base('@flow app tenant não hospeda mais o painel (/super-admin → 404)', async ({ page }) => {
-    await page.goto('/super-admin');
-    // Rota removida do app tenant — cai no wildcard NotFound, sem redirect
-    // pra login (não é rota protegida; simplesmente não existe).
-    await baseExpect(page).not.toHaveURL(/\/auth\/login/);
+    // E9 (PLANO-ISOLAMENTO-DE-TENANT-E-SUPER-ADMIN §8, ISO-F; cenário 16.1 CE-02):
+    // a rota não existe no app do cliente, então cai no wildcard NotFound, sem
+    // redirect para o login (não é rota protegida) e sem nada do painel.
+    const panelCalls: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes('/api/super-admin')) panelCalls.push(req.url());
+    });
+    for (const path of ['/super-admin', '/super-admin/tenants', '/super-admin/operators']) {
+      await page.goto(path);
+      await baseExpect(page.getByTestId('not-found-title'), `${path} é página não encontrada`).toBeVisible();
+      await baseExpect(page).not.toHaveURL(/\/auth\/login/);
+      await baseExpect(page).toHaveURL(new RegExp(`${path.replace(/\//g, '\\/')}$`));
+    }
+    baseExpect(panelCalls, 'o app do cliente não chama a API do painel').toEqual([]);
   });
 });
 

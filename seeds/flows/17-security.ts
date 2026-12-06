@@ -1,4 +1,16 @@
-import { acceptedEvents, extraCompanies, feature, formLinks, noteBudgets, noteEvents, publicEvents, sentBudgets, whatsappChannel } from '../lib/builders';
+import { seedSuperAdminDirect } from '../../helpers/db-helper';
+import {
+  acceptedEvents,
+  extraCompanies,
+  feature,
+  formLinks,
+  noteBudgets,
+  noteEvents,
+  publicEvents,
+  sentBudgets,
+  superAdminLogin,
+  whatsappChannel,
+} from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 import { noteClients, noteCompany, notePeopleSheets, noteRoleUsers } from '../lib/notes';
@@ -8,6 +20,21 @@ import { brDate } from '../lib/random';
 async function noteLogins(lot: Lot): Promise<void> {
   noteCompany(lot);
   await noteRoleUsers(lot);
+}
+
+/**
+ * Etapa 339 (ISO-B): o acesso do Super Admin (com o código do app), três Super
+ * Admins ainda sem código (não entram: Etapa 342) e as contas da
+ * empresa do lote, para tentar no login do painel e ver a recusa.
+ */
+async function notePanelAccess(lot: Lot): Promise<void> {
+  superAdminLogin(lot);
+  lot.note('Super Admin com código', 'login na tabela "Como entrar" do lote');
+  for (let i = 1; i <= 3; i++) {
+    const sa = seedSuperAdminDirect(`sa-sem-codigo.${lot.id}-${i}`);
+    lot.note(`Super Admin sem código ${i}`, `Login: ${sa.email} · Senha: ${sa.password} · sem app autenticador: a entrada é recusada`);
+  }
+  await noteLogins(lot);
 }
 
 async function noteWhatsapp(lot: Lot): Promise<void> {
@@ -28,8 +55,11 @@ export const securitySeeds: FlowSeed[] = [
   },
   {
     flow: '17.3',
-    summary: 'O dono e 3 usuários internos com senha conhecida, para as ações que pedem a senha de novo (confirmação extra).',
-    run: noteLogins,
+    summary: 'O dono e 3 usuários internos com senha conhecida, para as ações que pedem a senha de novo (confirmação extra), e 3 orçamentos enviados, para abrir o PDF várias vezes e passar do limite de downloads da hora.',
+    run: async (lot) => {
+      await noteLogins(lot);
+      noteBudgets(lot, 'enviado', await sentBudgets(lot));
+    },
   },
   {
     flow: '17.4',
@@ -38,8 +68,12 @@ export const securitySeeds: FlowSeed[] = [
   },
   {
     flow: '17.5',
-    summary: 'O dono e 3 usuários internos com login e senha conhecidos, para abrir, expirar e encerrar sessões.',
-    run: noteLogins,
+    summary: 'O dono e 3 usuários internos com login e senha conhecidos, para abrir, expirar e encerrar sessões, e o acesso do Super Admin, para ver a recusa dele no login das empresas.',
+    run: async (lot) => {
+      await noteLogins(lot);
+      superAdminLogin(lot);
+      lot.note('Super Admin', 'login na tabela "Como entrar" do lote; no app das empresas recebe "Email ou senha inválidos." (CE-01)');
+    },
   },
   {
     flow: '17.6',
@@ -101,6 +135,21 @@ export const securitySeeds: FlowSeed[] = [
     run: async (lot) => {
       await noteClients(lot);
       noteEvents(lot, 'aceita', await acceptedEvents(lot));
+    },
+  },
+  {
+    flow: '17.16',
+    summary: 'O acesso do Super Admin com o código do app, 3 Super Admins ainda sem o código cadastrado e o dono e 3 usuários internos da empresa do lote, para entrar no painel e ver a recusa de quem não concluiu a inscrição e de cada conta na porta errada.',
+    run: notePanelAccess,
+  },
+  {
+    flow: '17.17',
+    summary: 'O acesso do Super Admin com o código do app, o dono e 3 usuários internos da empresa do lote e 2 outras empresas com login do dono, para encerrar as sessões de uma empresa e ver as outras seguirem conectadas.',
+    run: async (lot) => {
+      superAdminLogin(lot);
+      lot.note('Super Admin com código', 'login na tabela "Como entrar" do lote; abre o painel em "Eventos de segurança" e na ficha das empresas');
+      await noteLogins(lot);
+      (await extraCompanies(lot)).forEach((c, i) => lot.note(`Outra empresa ${i + 1}: ${c.name}`, `Login do dono: ${c.email} · Senha: ${c.password} · deve continuar conectada quando só a empresa do lote tiver as sessões encerradas`));
     },
   },
 ];

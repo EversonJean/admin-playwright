@@ -1,7 +1,8 @@
-import { extraCompanies, superAdminLogin, whatsappChannel } from '../lib/builders';
+import { seedSuperAdminDirect } from '../../helpers/db-helper';
+import { acceptedEvents, extraCompanies, noteEvents, superAdminLogin, whatsappChannel } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
-import { noteCompany, noteRoleUsers } from '../lib/notes';
+import { noteCompany, notePeopleSheets, noteRoleUsers } from '../lib/notes';
 
 /** O acesso do Super Admin e três empresas no banco: a do lote e mais duas. */
 async function notePlatform(lot: Lot): Promise<void> {
@@ -56,6 +57,36 @@ export const superAdminSeeds: FlowSeed[] = [
     run: async (lot) => {
       await notePlatform(lot);
       await noteRoleUsers(lot);
+    },
+  },
+  {
+    flow: '16.13',
+    summary: 'O acesso do Super Admin (com o código do app autenticador) e 3 empresas (a do lote e mais duas), para suspender, ativar add-on com motivo e conferir cada ação na "Trilha do painel".',
+    run: async (lot) => {
+      await notePlatform(lot);
+      lot.note('Trilha do painel', 'começa vazia para este lote: cada ação e cada consulta do Super Admin no painel entra nela');
+    },
+  },
+  {
+    flow: '16.14',
+    summary: 'O acesso do Super Admin, 3 empresas (a do lote e mais duas) e, na do lote, 3 clientes com festa aceita, para entrar na conta só para olhar e baixar o histórico de uma festa.',
+    run: async (lot) => {
+      await notePlatform(lot);
+      noteEvents(lot, 'aceita', await acceptedEvents(lot));
+    },
+  },
+  {
+    flow: '16.15',
+    summary: 'O acesso do Super Admin (com o código do app autenticador), 3 operadores "Aguardando inscrição", 3 fichas para digitar no convite e a empresa do lote, cujo dono não pode ser convidado.',
+    run: async (lot) => {
+      superAdminLogin(lot);
+      lot.note('Super Admin', 'login na tabela "Como entrar" do lote');
+      for (let i = 1; i <= 3; i++) {
+        const operator = seedSuperAdminDirect(`operador.${lot.id}-${i}`);
+        lot.note(`Operador aguardando inscrição ${i}`, `Login: ${operator.email} · Senha: ${operator.password} · sem app autenticador: não entra no painel`);
+      }
+      notePeopleSheets(lot, 'operador novo', 'operador');
+      noteCompany(lot);
     },
   },
 ];

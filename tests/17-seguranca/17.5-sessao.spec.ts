@@ -23,15 +23,23 @@ import {
 } from '../../helpers/db-helper';
 import { EXTERNAL_CALENDAR_STEP_UP_ACTION, STEP_UP_HEADER } from '../../helpers/external-calendar';
 import { FakeEmailEntry, fakeEmail, fakeGoogleCalendar } from '../../helpers/fake-providers';
+import {
+  createEnrolledOperator,
+  loginAttempt,
+  nextOperatorTotp,
+  routeHandoffToThisClone,
+} from '../../helpers/platform-operators';
+import { apiImpersonationHandoff as apiPanelImpersonationHandoff, seededPanelApi } from '../../helpers/platform-panel';
 import { apiErrorCodes, assertOk, readJson, unwrapList } from '../../helpers/response';
 import { setupPortalUser } from '../../helpers/setup-flows';
 import {
-  SUPER_ADMIN_EMAIL,
+  PLATFORM_AUTH_BASE,
   SUPER_ADMIN_PASSWORD,
-  getSuperAdminTokens,
+  apiPlatformStepUp,
   reserveSuperAdminTotpCode,
 } from '../../helpers/super-admin-session';
 import { fakeTenant } from '../../helpers/test-data';
+import { snack } from '../../helpers/ui';
 import { msUntilTimeStep, totpCode, totpTimeStep } from '../../helpers/totp';
 
 /**
@@ -60,6 +68,10 @@ const E2E_JWT_KEY = 'dev-only-secret-change-in-production-min-32-chars';
 /** Credenciais do cliente OAuth que o fake do Google confere (`appsettings.E2E.json`). */
 const FAKE_GOOGLE_CLIENT_ID = 'fake-google-client-id-e2e.apps.googleusercontent.com';
 const FAKE_GOOGLE_CLIENT_SECRET = 'fake-google-calendar-secret-e2e';
+
+/** Recusa do login da conta da plataforma sem o app autenticador (Etapa 342, ISO-E regra 2). */
+const PLATFORM_ENROLLMENT_REQUIRED =
+  'Esta conta ainda não concluiu a inscrição. Use o link enviado por e-mail ou peça um novo a outro operador.';
 
 const COMMON_PASSWORD = 'Password1';
 const REUSE_EVENT = 'RefreshTokenReuseDetected';
@@ -282,18 +294,15 @@ async function fakeGoogleIdToken(sub: string, email: string): Promise<string> {
 
 // ─── Super Admin ────────────────────────────────────────────────────────────
 
-/** Impersonação pela API (Super Admin semeado, step-up com TOTP): devolve o código de handoff. */
+/**
+ * Impersonação pela API (Super Admin semeado, step-up do painel com TOTP):
+ * devolve o código de handoff. Etapa 339 (PLANO-ISOLAMENTO §4 ISO-B): o step-up
+ * do painel tem base própria (`/api/super-admin/auth/step-up`).
+ */
 async function apiImpersonationHandoff(tenantId: string): Promise<string> {
-  const tokens = await getSuperAdminTokens();
-  const saApi = await createBearerApiContext(tokens.accessToken);
+  const saApi = await seededPanelApi();
   try {
-    const stepUp = await apiStepUp(saApi, SUPER_ADMIN_PASSWORD, 'tenant.impersonate', await reserveSuperAdminTotpCode());
-    const res = await saApi.post(`/api/super-admin/tenants/${tenantId}/impersonate`, {
-      data: { reason: 'Suporte E2E: conferir a sessão (17.5)' },
-      headers: { [STEP_UP_HEADER]: stepUp },
-    });
-    await assertOk(res, 'POST /api/super-admin/tenants/{id}/impersonate');
-    return (await readJson<{ handoffCode: string }>(res)).handoffCode;
+    return await apiPanelImpersonationHandoff(saApi, tenantId, 'Suporte E2E: conferir a sessão (17.5)');
   } finally {
     await saApi.dispose();
   }
@@ -475,24 +484,21 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
   // ─── §4 SEG-B — MFA exigido pelo servidor ─────────────────────────────────
 
   test('E4 @flow Super Admin sem MFA toma 403 Auth.MfaEnrollmentRequired no painel; o cadastro passa', async () => {
+    // Etapa 342 (PLANO-ISOLAMENTO §7 ISO-E, registro E30): o cadastro do código
+    // dentro do painel saiu. A conta da plataforma sem o app autenticador é
+    // recusada no próprio login, sem sessão; a inscrição é pelo link do e-mail.
+    // O título ficou (citado no cenário).
     const sa = seedSuperAdminDirect('sa-sem-mfa');
 
-    const login = await loginAnon(sa.email, sa.password);
-    expect(login.status, `login do Super Admin sem MFA: ${login.text.slice(0, 200)}`).toBe(200);
-    expect(login.body.mfaRequired, 'sem inscrição não há desafio no login').not.toBe(true);
+    const panel = await loginAttempt(PLATFORM_AUTH_BASE, sa.email, sa.password);
+    expect(panel.status, 'login do Super Admin sem MFA no painel').toBe(403);
+    expect(panel.codes).toContain('Auth.PlatformEnrollmentRequired');
+    expect(panel.setsSessionCookie, 'recusado sem sessão').toBe(false);
 
-    const saApi = await createBearerApiContext(String(login.body.accessToken));
-    try {
-      const tenants = await saApi.get('/api/super-admin/tenants');
-      expect(tenants.status()).toBe(403);
-      expect(await apiErrorCodes(tenants)).toContain('Auth.MfaEnrollmentRequired');
-
-      // Rotas do cadastro estão na allowlist do filtro.
-      const status = await saApi.get('/api/auth/mfa/status');
-      expect(status.status()).toBe(200);
-    } finally {
-      await saApi.dispose();
-    }
+    // Nem pela base das empresas (§4 ISO-B): a conta da plataforma não existe lá.
+    const tenantBase = await loginAnon(sa.email, sa.password);
+    expect(tenantBase.status, 'login do Super Admin na base das empresas').toBe(401);
+    expect(tenantBase.refreshCookie).toBeNull();
   });
 
   test('E5 @flow Owner com TOTP pede link mágico: resposta neutra e nenhum token emitido', async ({
@@ -594,29 +600,23 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
   }) => {
     test.setTimeout(180_000);
 
+    // Etapa 342 (PLANO-ISOLAMENTO §7 ISO-E, registro E30): o Super Admin sem o
+    // app autenticador não chega ao painel nem a um cadastro dentro dele; a tela
+    // de entrada o recusa com a mensagem da inscrição. O título ficou (citado no
+    // cenário).
     const sa = seedSuperAdminDirect('sa-painel');
     const panel = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'pt-BR', timezoneId: 'America/Sao_Paulo' });
     try {
       const page = await panel.newPage();
       await page.goto(`${SUPER_ADMIN_URL}/auth/login`);
       await fillLogin(page, sa.email, sa.password);
-      await page.waitForURL(/\/super-admin\/mfa\/setup/);
+      await expect(snack(page, PLATFORM_ENROLLMENT_REQUIRED)).toBeVisible();
+      await expect(page).toHaveURL(/\/auth\/login/);
+      await expect(page.getByTestId('mfa-code')).toHaveCount(0);
 
-      for (const path of ['/super-admin/tenants', '/super-admin/plans']) {
-        await page.goto(`${SUPER_ADMIN_URL}${path}`);
-        await page.waitForURL(/\/super-admin\/mfa\/setup/);
-      }
-
-      await enrollTotpViaUi(page);
-      await page.getByTestId('mfa-done-manage').click();
-      await expect(page).toHaveURL(new RegExp(`${SUPER_ADMIN_URL}/super-admin/?$`));
-
-      const tenants = page.waitForResponse(
-        (r) => r.url().includes('/api/super-admin/tenants') && r.request().method() === 'GET',
-      );
+      // Sem sessão, as telas do painel mandam de volta à entrada.
       await page.goto(`${SUPER_ADMIN_URL}/super-admin/tenants`);
-      expect((await tenants).status(), 'painel liberado depois do cadastro').toBe(200);
-      await expect(page).toHaveURL(/\/super-admin\/tenants/);
+      await expect.poll(() => new URL(page.url()).pathname, { message: 'sem sessão, fora do painel' }).toMatch(/^\/auth\//);
     } finally {
       await panel.close();
     }
@@ -638,7 +638,8 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
     const tenantApp = await newAppContext(browser);
     try {
       const page = await tenantApp.newPage();
-      await page.goto(`/impersonation?code=${encodeURIComponent(handoff)}`);
+      // Etapa 341 (§6 ISO-D, registro E24): o código vai no fragmento.
+      await page.goto(`/impersonation#code=${encodeURIComponent(handoff)}`);
       await expect(page.getByTestId('impersonation-banner')).toBeVisible({ timeout: 30_000 });
 
       const clients = page.waitForResponse(
@@ -661,15 +662,22 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
     const target = await signupWithCompany();
     setTenantOnboardedDirect(target.tenantId);
 
+    // Entra pela tela um operador criado pelo teste (Etapa 342, §7 ISO-E): o
+    // login do semeado pela tela derrubaria a sessão que os outros specs dividem
+    // (Etapa 339, uma sessão por operador).
+    const saApi = await seededPanelApi();
+    const operator = await createEnrolledOperator(saApi).finally(() => saApi.dispose());
+
     const context = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'pt-BR', timezoneId: 'America/Sao_Paulo' });
     try {
+      await routeHandoffToThisClone(context);
       const page = await context.newPage();
       const tenantBearer = trackBearer(page, FRONT_URL);
 
       await page.goto(`${SUPER_ADMIN_URL}/auth/login`);
-      await fillLogin(page, SUPER_ADMIN_EMAIL, SUPER_ADMIN_PASSWORD);
+      await fillLogin(page, operator.email, operator.password);
       await page.waitForURL(/\/auth\/mfa\/challenge/);
-      const loginCode = await reserveSuperAdminTotpCode();
+      const loginCode = await nextOperatorTotp(operator);
       await page.getByTestId('mfa-code').fill(loginCode);
       await page.getByTestId('mfa-submit').click();
       await page.waitForURL(/\/super-admin(\/|$)/);
@@ -679,19 +687,20 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
       await page.getByTestId('impersonate-reason').fill('Suporte E2E: conferir a sessão somente leitura');
       await page.getByTestId('impersonate-confirm').click();
 
-      // O mesmo código do login, no mesmo período: recusado, com o aviso de esperar o próximo.
-      await page.getByTestId('step-up-password').fill(SUPER_ADMIN_PASSWORD);
+      // O mesmo código do login, no mesmo período: recusado, com o aviso de esperar
+      // o próximo. Etapa 339 (§4 ISO-B): o step-up do painel tem base própria.
+      await page.getByTestId('step-up-password').fill(operator.password);
       await page.getByTestId('step-up-mfa-code').fill(loginCode);
       const refused = page.waitForResponse(
-        (r) => r.url().includes('/api/auth/step-up') && r.request().method() === 'POST',
+        (r) => r.url().includes(`${PLATFORM_AUTH_BASE}/step-up`) && r.request().method() === 'POST',
       );
       await page.getByTestId('step-up-submit').click();
       expect((await refused).ok(), 'código do login reaproveitado').toBe(false);
       await expect(page.getByTestId('step-up-error')).toContainText(/esper\w* o pr[oó]ximo/i);
 
       // O código seguinte abre a sessão.
-      const nextCode = await reserveSuperAdminTotpCode();
-      await page.getByTestId('step-up-password').fill(SUPER_ADMIN_PASSWORD);
+      const nextCode = await nextOperatorTotp(operator);
+      await page.getByTestId('step-up-password').fill(operator.password);
       await page.getByTestId('step-up-mfa-code').fill(nextCode);
       await page.getByTestId('step-up-submit').click();
 
@@ -738,10 +747,10 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
     expect(calendar.status(), `conectar a agenda (${EXTERNAL_CALENDAR_STEP_UP_ACTION})`).toBe(403);
     expect(await apiErrorCodes(calendar)).toContain('Auth.StepUpRequired');
 
-    const sa = await getSuperAdminTokens();
-    const saApi = await createBearerApiContext(sa.accessToken);
+    // Etapa 339 (PLANO-ISOLAMENTO §4 ISO-B): o step-up do painel tem base própria.
+    const saApi = await seededPanelApi();
     try {
-      const saToken = await apiStepUp(saApi, SUPER_ADMIN_PASSWORD, 'mfa_disable', await reserveSuperAdminTotpCode());
+      const saToken = await apiPlatformStepUp(saApi, SUPER_ADMIN_PASSWORD, 'mfa_disable', await reserveSuperAdminTotpCode());
       const impersonate = await saApi.post(`/api/super-admin/tenants/${tenant.tenantId}/impersonate`, {
         data: { reason: 'Suporte E2E: step-up de outra ação' },
         headers: { [STEP_UP_HEADER]: saToken },
@@ -1233,7 +1242,13 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
     ).toBe(200);
     await tab1.waitForURL(/\/app(\/|$)/);
     await expect(tab1.getByTestId('tenant-name')).toHaveText(other.companyName);
+    // Etapa 343 (PLANO-ISOLAMENTO §8 regra 8, D9; registro E32): a troca de
+    // usuário vinda de outra aba recarrega a página na tela de entrada, sem nada
+    // da sessão anterior em memória; ao reabrir o sistema, a aba mostra a
+    // empresa nova, com o menu dele. O título ficou (citado no cenário).
     for (const tab of [tab2, tab3]) {
+      await tab.waitForURL(/\/auth\/login/);
+      await tab.goto('/app');
       await expect(tab.getByTestId('tenant-name')).toHaveText(other.companyName);
       await expect(tab.locator('[data-testid^="nav-group-toggle-"]').first()).toBeVisible();
     }
@@ -1366,10 +1381,13 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
       setTenantOnboardedDirect(target.tenantId);
       const handoff = await apiImpersonationHandoff(target.tenantId);
       const tabI = await context.newPage();
-      await tabI.goto(`/impersonation?code=${encodeURIComponent(handoff)}`);
+      // Etapa 341 (§6 ISO-D, registro E24): o código vai no fragmento, e
+      // "Encerrar acesso" termina em "Acesso encerrado", não mais no login.
+      await tabI.goto(`/impersonation#code=${encodeURIComponent(handoff)}`);
       await expect(tabI.getByTestId('impersonation-banner')).toBeVisible({ timeout: 30_000 });
       await tabI.getByTestId('impersonation-banner-exit').click();
-      await tabI.waitForURL((url) => !url.href.startsWith(`${FRONT_URL}/app`));
+      await expect(tabI.getByTestId('impersonation-ended-page')).toBeVisible({ timeout: 30_000 });
+      await expect(tabI.getByTestId('impersonation-ended-page')).toContainText('Acesso encerrado');
 
       await tabB.reload();
       await expect(tabB.getByTestId('session-current-badge')).toBeVisible();
@@ -1478,18 +1496,22 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
     await expect(authPage).toHaveURL(/\/app\/rentals\/list/);
     await expect(authPage.getByTestId('rentals-list-page')).toBeVisible({ timeout: 20_000 });
 
-    // Marca o documento: a troca de usuário tem de acontecer sem recarregar a
-    // página (o boot, que recarregaria as features, não roda de novo).
-    await authPage.evaluate(() => {
-      (window as unknown as { __e2eSameDocument?: boolean }).__e2eSameDocument = true;
-    });
+    // Marca o documento antes de cada saída. Etapa 343 (PLANO-ISOLAMENTO §8
+    // regra 8, D9; registro E32): sair recarrega a página no login, e todo
+    // estado em memória (o cache de features inclusive) morre com ela; até a
+    // Etapa 343 o caso conferia o contrário. O título ficou (citado no cenário).
+    const markDocument = () =>
+      authPage.evaluate(() => {
+        (window as unknown as { __e2eSameDocument?: boolean }).__e2eSameDocument = true;
+      });
     const sameDocument = () =>
       authPage.evaluate(() => (window as unknown as { __e2eSameDocument?: boolean }).__e2eSameDocument === true);
 
     // Sai e entra com o dono da empresa B na mesma aba: a rota de locação fica
     // bloqueada pelo add-on da empresa nova, sem herdar o da anterior.
+    await markDocument();
     await logoutAndLogin(other.email, other.password, other.companyName);
-    expect(await sameDocument(), 'a troca de usuário não recarregou a página').toBe(true);
+    expect(await sameDocument(), 'sair recarregou a página (D9)').toBe(false);
     await openRentalsFromMenu();
     await expect(authPage, 'locação bloqueada para a empresa sem o add-on').toHaveURL(
       /\/app\/billing\/blocked\?.*feature=feature_equipment_rental/,
@@ -1499,8 +1521,9 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
     await expect(authPage.getByTestId('rentals-list-page')).toHaveCount(0);
 
     // E de volta à empresa A: as features dela, não o bloqueio da B.
+    await markDocument();
     await logoutAndLogin(tenant.email, tenant.password, tenant.companyName);
-    expect(await sameDocument(), 'a volta também sem recarregar a página').toBe(true);
+    expect(await sameDocument(), 'a volta também recarregou a página (D9)').toBe(false);
     await openRentalsFromMenu();
     await expect(authPage).toHaveURL(/\/app\/rentals\/list/);
     await expect(authPage.getByTestId('rentals-list-page')).toBeVisible({ timeout: 20_000 });
