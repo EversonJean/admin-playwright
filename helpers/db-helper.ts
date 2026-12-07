@@ -1435,18 +1435,38 @@ export function countTenants(): number {
 /**
  * Apaga tudo do banco (cuidado!). Usado pelo script db:reset.
  * Preserva schema (não dropa tabelas) — só limpa dados.
+ *
+ * [ALERTA] A trilha do painel (`SuperAdminAuditLogs`) recusa TRUNCATE pelo
+ * trigger `super_admin_audit_logs_no_truncate` (Etapa 346). Ele é desligado
+ * antes do laço e religado depois, no mesmo bloco DO (uma transação: se cair, o
+ * trigger volta ligado), só se existir. Antes do laço porque o CASCADE de outra
+ * tabela também alcançaria a trilha. Mesma SQL de `scripts/db-reset.js`.
  */
 export function truncateAllData(): void {
   execSql(`
     DO $$
-    DECLARE r RECORD;
+    DECLARE
+      r RECORD;
+      has_guard boolean := EXISTS (
+        SELECT 1 FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = 'SuperAdminAuditLogs'
+          AND t.tgname = 'super_admin_audit_logs_no_truncate'
+      );
     BEGIN
+      IF has_guard THEN
+        EXECUTE 'ALTER TABLE "SuperAdminAuditLogs" DISABLE TRIGGER super_admin_audit_logs_no_truncate';
+      END IF;
       FOR r IN (
         SELECT tablename FROM pg_tables
         WHERE schemaname = 'public' AND tablename != '__EFMigrationsHistory'
       ) LOOP
         EXECUTE 'TRUNCATE TABLE "' || r.tablename || '" RESTART IDENTITY CASCADE';
       END LOOP;
+      IF has_guard THEN
+        EXECUTE 'ALTER TABLE "SuperAdminAuditLogs" ENABLE TRIGGER super_admin_audit_logs_no_truncate';
+      END IF;
     END $$;
   `);
 }

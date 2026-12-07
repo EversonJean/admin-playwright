@@ -33,8 +33,9 @@ import { msUntilTimeStep, totpCode, totpTimeStep } from './totp';
  * (`recreativo_platform_refresh`) e access token de 10 min. Uma sessão por
  * operador: login novo revoga as outras famílias e gira o `SecurityStamp`, então
  * o token cacheado se RENOVA pelo refresh (que não derruba ninguém) e só loga de
- * novo quando o refresh é recusado; o login avulso (`loginSuperAdminViaApi`)
- * passa a ser a sessão do cache, porque derrubou a anterior.
+ * novo quando o refresh é recusado. Não há login avulso fora do cache: ele
+ * derrubaria a sessão que os outros workers usam (o `loginSuperAdminViaApi`, sem
+ * chamador, saiu na revisão pós-entrega do PLANO-ISOLAMENTO, 2026-12-06).
  */
 
 export const SUPER_ADMIN_EMAIL = 'superadmin@dev.local';
@@ -158,19 +159,6 @@ export async function apiPlatformStepUp(
 
 function remember(state: SessionState, tokens: SuperAdminTokens): void {
   state.session = { ...tokens, runId: process.ppid, expiresAtMs: jwtExpiresAtMs(tokens.accessToken) };
-}
-
-/**
- * Login novo do Super Admin (senha + desafio MFA), fora do cache: para o spec
- * que precisa de uma sessão própria. Gasta um período TOTP.
- */
-export async function loginSuperAdminViaApi(api: APIRequestContext): Promise<SuperAdminTokens> {
-  return withState(async (state) => {
-    const tokens = await loginWithState(api, state);
-    // O login derrubou a sessão do cache (uma por operador): esta passa a ser ela.
-    remember(state, tokens);
-    return tokens;
-  });
 }
 
 /**
