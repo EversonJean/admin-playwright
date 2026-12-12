@@ -35,6 +35,7 @@ import {
   seedUserWithRoleDirect,
 } from '../../helpers/db-helper';
 import { addCompanyExpense, addEventExpense } from '../../helpers/monthly-expenses';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { setupRainParty } from '../../helpers/rain-plan';
 import {
   apiCreateEquipmentType,
@@ -88,9 +89,24 @@ export interface Named {
 
 export type SeededClient = Person & { id: string };
 
-/** Liga um add-on da empresa do lote, uma vez. */
+/** Plano em que o signup deixa a empresa do lote (`SignupOptions.DefaultTrialPlanCode` do back). */
+const SIGNUP_PLAN_CODE = 'plan_professional';
+
+/**
+ * Liga um add-on da empresa do lote, uma vez.
+ *
+ * [ALERTA] O `feature` é chamado no meio da carga, quando a empresa do lote já
+ * usou o sistema (orçamento, festa), e o back guarda o efetivo de entitlements
+ * por 60 s, invalidado só pela gravação do EF (PLANO-PERFORMANCE §3): o INSERT
+ * do `enableFeatureFlagDirect` sozinho daria 403 na chamada seguinte. Por isso,
+ * depois do SQL, o plano do signup é reaplicado pelo painel
+ * (`apiChangeTenantPlanBySuperAdmin`), que invalida o cache e leva o add-on junto.
+ */
 export function feature(lot: Lot, key: string): Promise<void> {
-  return lot.once(`feature:${key}`, async () => enableFeatureFlagDirect(lot.company.tenantId, key));
+  return lot.once(`feature:${key}`, async () => {
+    enableFeatureFlagDirect(lot.company.tenantId, key);
+    await apiChangeTenantPlanBySuperAdmin(lot.company.tenantId, SIGNUP_PLAN_CODE);
+  });
 }
 
 // ───────────────────────────── cadastro (um por lote) ─────────────────────────────
@@ -578,6 +594,8 @@ export async function staffEvents(lot: Lot, events: SeededEvent[]): Promise<stri
 
 /** Três contratos em rascunho, cada um numa festa aceita própria, com modelo e cláusula ativos. */
 export async function draftContracts(lot: Lot): Promise<Array<{ contractId: string; eventId: string }>> {
+  // O setupDraftContract liga a assinatura digital por SQL, sem invalidar o cache de entitlements.
+  await feature(lot, 'feature_digital_signature');
   const out: Array<{ contractId: string; eventId: string }> = [];
   for (let i = 0; i < RECORDS_PER_FLOW; i++) {
     const c = await setupDraftContract(lot.api, lot.company.tenantId);

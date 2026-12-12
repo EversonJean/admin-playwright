@@ -4,6 +4,7 @@ import { assertOk, readJson } from '../../helpers/response';
 import { apiCreateActiveContractTemplate, loginAsRole, setupAcceptedEvent, setupDraftContract } from '../../helpers/setup-flows';
 import { acceptedEvents, clauses, contractTemplates, draftContracts, feature, noteEvents, packages, roleUsers } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { Lot, openLot } from '../lib/lot';
 import { noteCollaborators, noteNamed, notePartners } from '../lib/notes';
 import { brDate, dayPlus } from '../lib/random';
@@ -142,6 +143,7 @@ async function noteDraftContractsWithPlan(lot: Lot): Promise<void> {
  * por cliente fica no padrão (sem limite): o CE-04 o liga em Parâmetros.
  */
 async function noteScopeAddendumContracts(lot: Lot): Promise<void> {
+  await feature(lot, 'feature_digital_signature');
   const contracts = [...(await draftContracts(lot)), await setupDraftContract(lot.api, lot.company.tenantId)];
   const states: Array<keyof typeof PLAN_STATES> = ['depositPaid', 'allOpen', 'allPaid'];
   for (const [i, c] of contracts.entries()) {
@@ -249,6 +251,7 @@ async function noteAddendumPublicLinks(lot: Lot): Promise<void> {
   }
 
   // Aditivo proposto por um Gestor: nasce em rascunho e precisa da aprovação interna antes do link.
+  await feature(lot, 'feature_digital_signature');
   const pending = await setupDraftContract(lot.api, lot.company.tenantId);
   await formalizeManually(lot, pending.contractId, 'massa 9.10');
   const manager = await loginAsRole(lot.company.tenantId, 'Manager');
@@ -314,6 +317,7 @@ async function noteAddendumSignatures(lot: Lot): Promise<void> {
   // Dois aditivos de um Gestor: um aprovado pelo Dono, outro em rascunho que precisa da aprovação.
   const manager = await loginAsRole(lot.company.tenantId, 'Manager');
   try {
+    await feature(lot, 'feature_digital_signature');
     for (const [i, approve] of [true, false].entries()) {
       const c = await setupDraftContract(lot.api, lot.company.tenantId);
       await formalizeManually(lot, c.contractId, 'massa 9.14');
@@ -340,6 +344,8 @@ async function noteAddendumSignatures(lot: Lot): Promise<void> {
     const c = await setupDraftContract(other.api, other.company.tenantId);
     await formalizeManually(other, c.contractId, 'massa 9.14, empresa sem o add-on');
     disableFeatureFlagDirect(other.company.tenantId, 'feature_digital_signature');
+    // A empresa já leu entitlements (cache de 60 s): reaplicar o plano pelo painel invalida o cache.
+    await apiChangeTenantPlanBySuperAdmin(other.company.tenantId, 'plan_professional');
     const newDate = dayPlus(175);
     const addendum = await proposeDateAddendumWithPdf(other.api, c.eventId, newDate);
     lot.addLogin({
@@ -438,6 +444,7 @@ async function proposeAndFormalize(
  * back aplicar os efeitos; a situação de cada um vai no arquivo do lote.
  */
 async function noteAddendumReversals(lot: Lot): Promise<void> {
+  await feature(lot, 'feature_digital_signature');
   const [c1, c2, c3] = await draftContracts(lot);
   const rest: Array<Awaited<ReturnType<typeof setupDraftContract>>> = [];
   for (let i = 0; i < 4; i++) rest.push(await setupDraftContract(lot.api, lot.company.tenantId));
@@ -566,6 +573,7 @@ async function noteSignedEventChanges(lot: Lot): Promise<void> {
   }
 
   // Aditivo aguardando aprovação: proposto e enviado para aprovação por um Gestor.
+  await feature(lot, 'feature_digital_signature');
   const awaiting = await setupDraftContract(lot.api, lot.company.tenantId);
   await formalizeManually(lot, awaiting.contractId, 'massa 9.9');
   const manager = await loginAsRole(lot.company.tenantId, 'Manager');
@@ -586,6 +594,7 @@ async function noteSignedEventChanges(lot: Lot): Promise<void> {
   }
 
   // Aditivo já enviado ao cliente: proposto e enviado pelo Dono (não precisa de aprovação).
+  await feature(lot, 'feature_digital_signature');
   const sent = await setupDraftContract(lot.api, lot.company.tenantId);
   await formalizeManually(lot, sent.contractId, 'massa 9.9');
   const sentDate = dayPlus(130);

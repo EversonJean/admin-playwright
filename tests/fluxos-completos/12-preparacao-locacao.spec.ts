@@ -1,4 +1,5 @@
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
+import { enableFeatureFlagDirect } from '../../helpers/db-helper';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
 import { apiErrorCodes, assertOk, readJson } from '../../helpers/response';
 import {
@@ -33,12 +34,16 @@ test.describe('Fluxo 12 — Preparação da locação de festa', () => {
     tenant,
   }) => {
     test.setTimeout(240_000);
+    // O add-on antes do `setupAcceptedEvent`, que já lê os entitlements: ligado
+    // por SQL depois disso, só valeria quando o cache (PLANO-PERFORMANCE §3) vencesse.
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
     const { eventId, clienteId } = await setupAcceptedEvent(authApi, { budget: { eventDate: tenantDayPlus(20) } });
 
     // §4 item 1: os passos viram itens na ordem do cadastro; cada requisito vira
     // "Levar: {nome}" (Packing quando é de transporte, Accessories nos demais),
     // com o obrigatório dele.
     const { rental, unit } = await setupReservedRental(authApi, tenant.tenantId, {
+      enableAddOn: false,
       eventId,
       clientId: clienteId,
       deliveryDate: tenantDayPlus(20),

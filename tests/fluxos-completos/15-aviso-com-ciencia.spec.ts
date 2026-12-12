@@ -8,6 +8,7 @@ import {
   apiListNotifications,
 } from '../../helpers/api-entities';
 import {
+  enableFeatureFlagDirect,
   seedUserWithRoleDirect,
   seedWhatsappChannelDirect,
   setUserRoleDirect,
@@ -83,8 +84,12 @@ test.describe('Fluxo 15 — Aviso com ciência e encaminhamento ao colaborador',
     tenant,
   }) => {
     test.setTimeout(300_000);
-    await apiCompleteOnboarding(authApi);
+    // Os add-ons antes de qualquer chamada da empresa, inclusive o de locação que
+    // o `setupReservedRental` liga tarde (depois do PUT do assistente): ligados por
+    // SQL, só valem se o cache de entitlements (PLANO-PERFORMANCE §3) ainda não a leu.
     enableWhatsAppFeaturesDirect(tenant.tenantId);
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
+    await apiCompleteOnboarding(authApi);
     const phoneNumberId = seedWhatsappChannelDirect(tenant.tenantId);
     // §5 item 7: o "Responda CIENTE" e o comando só valem com o assistente ligado.
     await assertOk(
@@ -99,7 +104,10 @@ test.describe('Fluxo 15 — Aviso com ciência e encaminhamento ao colaborador',
       'PUT /api/collaborator-assistant/whatsapp-config',
     );
 
-    const { rental } = await setupReservedRental(authApi, tenant.tenantId, { deliveryDate: tenantDayPlus(7) });
+    const { rental } = await setupReservedRental(authApi, tenant.tenantId, {
+      deliveryDate: tenantDayPlus(7),
+      enableAddOn: false,
+    });
     const due = await dueNoticeOf(authApi, rental.id);
     expect(due, 'o 35 da reserva, com ciência').toBeTruthy();
     expect(due!.requiresAcknowledgement).toBe(true);

@@ -155,6 +155,11 @@ export async function setupPaidEvent(
  * Contrato em rascunho de um evento aceito: aceite -> template + cláusula
  * ativos -> create contract. Ainda não enviado para assinatura. Liga
  * `feature_digital_signature` para o envio que o chamador fizer depois.
+ *
+ * [ALERTA] A ligação é por SQL e só vale se a empresa ainda não leu
+ * entitlements no teste (cache de 60 s, ver `enableFeatureFlagDirect`). Spec que
+ * envia para assinatura digital e chama antes algo que lê (orçamento, festa,
+ * agenda) liga `feature_digital_signature` ele mesmo, na primeira linha.
  */
 export async function setupDraftContract(
   api: APIRequestContext,

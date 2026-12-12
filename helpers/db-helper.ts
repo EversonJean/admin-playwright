@@ -105,8 +105,9 @@ export function setCreditExpiresAtDirect(creditBalanceId: string, isoDate: strin
  * [ALERTA] Vale só ANTES de a empresa usar o sistema no teste. O back guarda o
  * efetivo de entitlements por empresa por 60 s (PLANO-PERFORMANCE §3) e só o
  * invalida quando a gravação passa pelo `SaveChanges`; este INSERT não passa.
- * Depois da primeira chamada que lê entitlements (orçamento, onboarding, quase
- * todo setup), o add-on só vale quando o cache vencer. Ligue no começo do teste;
+ * Depois da primeira chamada que lê entitlements (orçamento, festa, locação,
+ * estoque, checkout, quase todo setup; o `apiCompleteOnboarding` hoje não lê), o
+ * add-on só vale quando o cache vencer. Ligue no começo do teste;
  * trocar o plano depois do uso é pelo painel (`apiChangeTenantPlanBySuperAdmin`,
  * `helpers/platform-panel.ts`), que invalida e leva junto o que este SQL gravou.
  * O mesmo vale para `disableFeatureFlagDirect`, `forceFeatureFlagOffDirect` e

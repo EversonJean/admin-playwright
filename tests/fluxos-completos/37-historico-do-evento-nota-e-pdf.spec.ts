@@ -16,6 +16,7 @@ import {
   postEventNote,
   timeInZone,
 } from '../../helpers/event-history';
+import { displayCode } from '../../helpers/display-code';
 import { compactText, pdfText } from '../../helpers/pdf-text';
 import { tenantDayPlus, uniqueSuffix } from '../../helpers/rain-plan';
 import { apiErrorCodes, assertOk, readJson, unwrapList } from '../../helpers/response';
@@ -116,7 +117,7 @@ test.describe('Fluxo completo 37 — Histórico do evento: nota manual, detalhe 
     const downloading = authPage.waitForEvent('download');
     await authPage.getByTestId('history-tab-download-pdf').click();
     const download = await downloading;
-    expect(download.suggestedFilename()).toMatch(new RegExp(`^historico-${eventId.slice(0, 8)}-\\d{4}-\\d{2}-\\d{2}\\.pdf$`));
+    expect(download.suggestedFilename()).toMatch(new RegExp(`^historico-${displayCode(eventId)}-\\d{4}-\\d{2}-\\d{2}\\.pdf$`));
     const pdf = readFileSync((await download.path())!);
     const text = compactText(pdfText(pdf));
     const has = (excerpt: string) => text.includes(compactText(excerpt));

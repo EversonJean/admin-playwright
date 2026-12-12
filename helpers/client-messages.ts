@@ -171,7 +171,13 @@ export function seedBudgetAcceptedWhatsApp(tenantId: string): PaymentReminderTem
   });
 }
 
-/** WhatsApp ligado, o modelo vivo do disparo aprovado e vinculado à WABA do tenant, com o corpo dele. */
+/**
+ * WhatsApp ligado, o modelo vivo do disparo aprovado e vinculado à WABA do tenant, com o corpo dele.
+ *
+ * [ALERTA] `feature_whatsapp` vai por SQL: chame (pelos `seed*WhatsApp`) antes
+ * de qualquer chamada da empresa que leia entitlements (orçamento, festa); depois
+ * dela o add-on só vale quando o cache de 60 s vencer (ver `enableFeatureFlagDirect`).
+ */
 function seedClientMessageWhatsApp(
   tenantId: string,
   template: { trigger: string; namePrefix: string; body: string; variables: string[] },

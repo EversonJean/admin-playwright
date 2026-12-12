@@ -16,7 +16,12 @@ import { uniqueMobilePhone } from './test-data';
 /** `WhatsApp:ApiKey` do `appsettings.E2E.json`: o fake o recusa com 401 em tudo que é do tenant. */
 export const PLATFORM_WHATSAPP_TOKEN = 'fake-whatsapp-key-e2e';
 
-/** `feature_whatsapp` (envio, rota de conversas) e `feature_conversations` (caixa de entrada). */
+/**
+ * `feature_whatsapp` (envio, rota de conversas) e `feature_conversations` (caixa de entrada).
+ *
+ * [ALERTA] Por SQL: só vale antes de a empresa ler entitlements no teste (cache
+ * de 60 s, ver `enableFeatureFlagDirect`); chame na primeira linha do teste.
+ */
 export function enableWhatsAppFeaturesDirect(tenantId: string): void {
   enableFeatureFlagDirect(tenantId, 'feature_whatsapp');
   enableFeatureFlagDirect(tenantId, 'feature_conversations');

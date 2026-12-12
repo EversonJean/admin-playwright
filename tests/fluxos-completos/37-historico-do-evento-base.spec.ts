@@ -20,6 +20,7 @@ import {
   publicAcceptBody,
 } from '../../helpers/api-event-flow';
 import { apiCurrentUserName } from '../../helpers/client-messages';
+import { displayCode } from '../../helpers/display-code';
 import {
   apiAddChecklistTask,
   apiCancelEvent,
@@ -117,7 +118,7 @@ test.describe('Fluxo completo 37 — Histórico do evento: base, contrato e dado
       `Orçamento criado em ${dateInZone(history.budgetCreatedAt!, tz)}`,
     );
     const entry = await expectHistoryLine(authPage, {
-      phrase: `Evento criado pelo aceite do orçamento #${orcamentoId.split('-')[0]}`,
+      phrase: `Evento criado pelo aceite do orçamento #${displayCode(orcamentoId).toUpperCase()}`,
       actor: 'Cliente',
       badge: 'cliente',
     });

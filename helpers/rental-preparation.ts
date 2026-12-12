@@ -363,7 +363,8 @@ export interface ReservedRental {
  *
  * [ALERTA] A ligação daqui é por SQL e só vale se a empresa ainda não usou o
  * sistema no teste (cache de entitlements, `enableFeatureFlagDirect`). Spec que
- * chama algo antes (`setupAcceptedEvent`, `apiCompleteOnboarding`) liga
+ * chama algo antes que lê entitlements (`setupAcceptedEvent`; o onboarding, o login e o
+ * cadastro de cliente não leem) liga
  * `feature_equipment_rental` ele mesmo, na primeira linha do teste.
  */
 export async function setupReservedRental(
