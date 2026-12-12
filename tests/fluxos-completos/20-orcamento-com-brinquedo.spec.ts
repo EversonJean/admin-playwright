@@ -64,7 +64,7 @@ interface RentalListItem {
   origin: string;
 }
 
-/** As locações de um evento (`GET /api/rentals?eventId=`), como o painel do evento lê. */
+/** As locações de um evento (`GET /api/rentals?eventId=`); o painel do evento as lê com o transporte por `GET /api/rentals/logistics?eventId=` (Etapa 353). */
 async function rentalsOfEvent(api: APIRequestContext, eventId: string): Promise<RentalListItem[]> {
   const res = await api.get(`/api/rentals?eventId=${eventId}&pageSize=50`);
   await assertOk(res, 'GET /api/rentals?eventId=');

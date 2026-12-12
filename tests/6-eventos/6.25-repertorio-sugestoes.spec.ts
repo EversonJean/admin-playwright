@@ -2,8 +2,8 @@ import { APIRequestContext, Locator, Page } from '@playwright/test';
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
 import { createBearerApiContext, signupNewTenant } from '../../helpers/api-client';
 import { apiCompleteOnboarding, apiSetAiFeature, apiSetSettingParameter } from '../../helpers/api-entities';
-import { setSubscriptionPlanDirect } from '../../helpers/db-helper';
 import { adminChecklistUrl } from '../../helpers/material-margin';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { apiCreateRainActivity, apiPutRainPlan, tenantDayPlus, uniqueSuffix } from '../../helpers/rain-plan';
 import {
   REPERTOIRE_AI_CARD,
@@ -359,8 +359,10 @@ test.describe('Fluxo 6.25 — Sugestões do repertório pelo banco e pela IA', (
     await apiSetAiFeature(authApi, REPERTOIRE_AI_CARD, true);
     const { s, slot, eventId, url } = await plainScene(authApi);
     const game = await apiCreateGame(authApi, { name: `Batata quente ${s}` });
-    // O plano do signup traz `feature_ai`; o Gratuito não.
-    setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+    // O plano do signup traz `feature_ai`; o Gratuito não. Pelo painel, e não por
+    // SQL: a empresa já foi lida e o cache de entitlements (PLANO-PERFORMANCE §3)
+    // só é invalidado pela gravação do back.
+    await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
 
     const since = new Date().toISOString();
     expect((await apiGetRepertoire(authApi, url)).aiSuggestionsEnabled, 'sem o add-on').toBe(false);

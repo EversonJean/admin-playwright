@@ -619,7 +619,13 @@ test.describe('Fluxo completo 40 — Conferência da data do evento', () => {
     tenant,
   }) => {
     test.setTimeout(600_000);
+    // Todos os add-ons do teste antes de qualquer outra chamada da empresa,
+    // inclusive os da conversa do fim: ligados por SQL, só valem se o cache de
+    // entitlements (PLANO-PERFORMANCE §3) ainda não a leu.
     enableFeatureFlagDirect(tenant.tenantId, 'feature_leads');
+    enableWhatsAppFeaturesDirect(tenant.tenantId);
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_ai');
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_ai_conversations');
 
     // Lead com data desejada, convertido em orçamento.
     const desired = tenantDayPlus(20);
@@ -736,12 +742,7 @@ test.describe('Fluxo completo 40 — Conferência da data do evento', () => {
     await expect(requestedLine, 'a tela não traz o pedido de outra empresa').toHaveCount(0);
 
     // Conversa: a sugestão "Intenção de orçamento" abre o orçamento com o pedido.
-    const phoneNumberId = (() => {
-      enableWhatsAppFeaturesDirect(tenant.tenantId);
-      enableFeatureFlagDirect(tenant.tenantId, 'feature_ai');
-      enableFeatureFlagDirect(tenant.tenantId, 'feature_ai_conversations');
-      return seedWhatsappChannelDirect(tenant.tenantId);
-    })();
+    const phoneNumberId = seedWhatsappChannelDirect(tenant.tenantId);
     await assertOk(
       await authApi.put('/api/conversation-intelligence/config', {
         data: {

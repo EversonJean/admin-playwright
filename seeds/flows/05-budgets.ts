@@ -2,16 +2,22 @@ import {
   acceptedBudgetsWithNews,
   acceptedEvents,
   acceptedEventsAt,
+  clients,
   communityEvents,
   draftBudgets,
+  Named,
   noteBudgets,
   noteEvents,
+  RECORDS_PER_FLOW,
+  SeededBudget,
   sentBudgets,
   whatsappChannel,
 } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { noteActivities, noteClients, noteLeads, notePackages } from '../lib/notes';
-import { brDate, dayPlus } from '../lib/random';
+import { noteActivities, noteClients, noteLeads, noteNamed, notePackages } from '../lib/notes';
+import { ACTIVITY_NAMES, brDate, dayPlus, PACKAGE_NAMES, VENUES } from '../lib/random';
+import { apiCreateActivity, apiCreatePackage } from '../../helpers/api-entities';
+import { apiCreateBudget } from '../../helpers/api-event-flow';
 
 export const budgetSeeds: FlowSeed[] = [
   {
@@ -121,6 +127,43 @@ export const budgetSeeds: FlowSeed[] = [
         fixedDate: true,
       }));
       noteEvents(lot, 'aceita, de sexta a domingo', await acceptedEventsAt(lot, weekend));
+    },
+  },
+  {
+    flow: '5.12',
+    summary: '3 atividades (R$ 40, R$ 60 e R$ 80 por criança), 3 pacotes de uma atividade cada e 3 orçamentos em rascunho, cada um com um pacote e 10, 15 e 20 crianças (totais diferentes e crescentes), para ordenar a lista por "Total", filtrar por faixa de valor e ver a ordem mudar depois de subir o preço da atividade do pacote de um orçamento.',
+    // Etapa 357 (PF-K) — a ordem por Total sai da coluna gravada; mudar o preço
+    // da atividade do PACOTE reordena a lista (CF-01, CF-02, CF-03). Só pacote:
+    // a linha avulsa congela o preço na gravação. Atividades e pacotes próprios
+    // do fluxo, com preço fixo crescente: os totais nunca empatam.
+    run: async (lot) => {
+      const cs = await clients(lot);
+      const names = lot.rng.take(ACTIVITY_NAMES, RECORDS_PER_FLOW);
+      const packageNames = lot.rng.take(PACKAGE_NAMES, RECORDS_PER_FLOW);
+      const venues = lot.rng.take(VENUES, RECORDS_PER_FLOW);
+      const prices = [40, 60, 80];
+      const pkgs: Named[] = [];
+      const budgets: SeededBudget[] = [];
+      for (let i = 0; i < RECORDS_PER_FLOW; i++) {
+        const activityName = `${names[i]!} (valor ${i + 1})`;
+        const activity = await apiCreateActivity(lot.api, { name: activityName, pricePerChild: prices[i]!, description: `${activityName} para festas infantis` });
+        lot.note(`Atividade ${i + 1}: ${activityName}`, `R$ ${prices[i]!},00 por criança`);
+        const packageName = `${packageNames[i]!} (valor ${i + 1})`;
+        const pkg = await apiCreatePackage(lot.api, { name: packageName, activityIds: [activity.id] });
+        pkgs.push({ id: pkg.id, name: packageName });
+        const eventDate = dayPlus(30 + i * 7);
+        const created = await apiCreateBudget(lot.api, {
+          clientId: cs[i]!.id,
+          activityIds: [],
+          packageId: pkg.id,
+          eventDate,
+          childrenCount: 10 + i * 5,
+          eventLocation: venues[i]!,
+        });
+        budgets.push({ id: created.id, clientName: cs[i]!.name, eventDate, venue: venues[i]!, activityName: `${activityName} (pacote ${packageName}, ${10 + i * 5} crianças)` });
+      }
+      noteNamed(lot, 'Pacote', pkgs, (_, i) => `ativo, só com a atividade ${i + 1}`);
+      noteBudgets(lot, 'rascunho', budgets);
     },
   },
 ];

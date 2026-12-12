@@ -88,9 +88,11 @@ test.describe('Fluxo 6.20 — Checkout de cada festa', () => {
     tenant,
   }) => {
     test.setTimeout(360_000);
+    // O add-on antes de qualquer outra chamada da empresa: ligado por SQL, só vale
+    // se o cache de entitlements (PLANO-PERFORMANCE §3) ainda não a leu.
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
     const s = uniqueSuffix();
     await apiTurnOnCheckout(authApi);
-    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
 
     // Material: a cadeira na lista principal E no Plano B; o tapete só no Plano B.
     const chair = await apiCreateProduct(authApi, { name: `Cadeira infantil ${s}`, isReusable: true });

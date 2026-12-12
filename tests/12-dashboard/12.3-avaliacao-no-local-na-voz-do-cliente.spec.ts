@@ -2,7 +2,8 @@ import { APIRequestContext, Page } from '@playwright/test';
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
 import { createBearerApiContext, signupNewTenant } from '../../helpers/api-client';
 import { NotificationItem, apiCompleteOnboarding, apiListNotifications, apiSetAiFeature } from '../../helpers/api-entities';
-import { checkoutRatingHandledCountDirect, setSubscriptionPlanDirect } from '../../helpers/db-helper';
+import { checkoutRatingHandledCountDirect } from '../../helpers/db-helper';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import {
   EventCheckout,
   EventCheckoutItem,
@@ -489,7 +490,10 @@ test.describe('Fluxo 12.3 — Avaliação do cliente no local na Voz do cliente'
     const withoutAi = await setupOfficeParty(authApi);
     const withAi = await setupOfficeParty(authApi);
 
-    setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+    // As duas trocas de plano pelo painel, e não por SQL: a empresa já foi lida e
+    // o cache de entitlements (PLANO-PERFORMANCE §3) só é invalidado pela
+    // gravação do back.
+    await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
     try {
       await rateInOffice(authApi, withoutAi, 4, `nota no plano sem IA ${uniqueSuffix()}`);
 
@@ -506,7 +510,7 @@ test.describe('Fluxo 12.3 — Avaliação do cliente no local na Voz do cliente'
       // O handler trata a nota ainda no plano sem IA (ele lê o plano na hora em que roda).
       await waitForRatingHandled(withoutAi.ratingId, 'o handler tratou a nota dada no plano sem IA');
     } finally {
-      setSubscriptionPlanDirect(tenant.tenantId, 'plan_professional');
+      await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_professional');
     }
 
     // De volta ao plano com IA: a avaliação seguinte chega, a de antes não gravou.

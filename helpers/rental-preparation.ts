@@ -360,6 +360,11 @@ export interface ReservedRental {
  * Locação `Reserved` de uma unidade de um tipo novo. Liga o add-on de locação
  * no tenant (idempotente para o spec: cada chamada insere uma ativação). Sem
  * `deliveryDate`, a entrega fica em 20 dias, fora da janela do aviso D-7.
+ *
+ * [ALERTA] A ligação daqui é por SQL e só vale se a empresa ainda não usou o
+ * sistema no teste (cache de entitlements, `enableFeatureFlagDirect`). Spec que
+ * chama algo antes (`setupAcceptedEvent`, `apiCompleteOnboarding`) liga
+ * `feature_equipment_rental` ele mesmo, na primeira linha do teste.
  */
 export async function setupReservedRental(
   api: APIRequestContext,

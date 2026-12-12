@@ -2,11 +2,7 @@ import { APIRequestContext } from '@playwright/test';
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
 import { createBearerApiContext, signupNewTenant } from '../../helpers/api-client';
 import { apiCompleteOnboarding, apiCreateActivity, apiCreateProduct, apiSetAiFeature } from '../../helpers/api-entities';
-import {
-  backdateCheckoutAiSuggestedAtDirect,
-  seedCheckoutAiSuggestionsDirect,
-  setSubscriptionPlanDirect,
-} from '../../helpers/db-helper';
+import { backdateCheckoutAiSuggestedAtDirect, seedCheckoutAiSuggestionsDirect } from '../../helpers/db-helper';
 import {
   CHECKOUT_AI_FEATURE,
   EventCheckout,
@@ -18,6 +14,7 @@ import {
   openCheckoutTab,
 } from '../../helpers/event-checkout';
 import { fakeOpenAi } from '../../helpers/fake-providers';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { tenantDayPlus, uniqueSuffix } from '../../helpers/rain-plan';
 import { apiErrorCodes, assertOk, readJson } from '../../helpers/response';
 import { RoleSession, loginAsRole, openSessionPage, setupAcceptedEvent } from '../../helpers/setup-flows';
@@ -443,7 +440,9 @@ test.describe('Fluxo 6.21 — Sugestões da IA no checkout da festa', () => {
       expect(snapshot(await apiGetCheckout(authApi, party.eventId)), 'nada mudou na A').toEqual(snapshot(before));
 
       // Sem o add-on de IA (R-E1): o suggest é recusado pelo plano; o accept segue (sugestão já paga).
-      setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+      // Pelo painel, e não por SQL: a empresa já foi lida e o cache de
+      // entitlements (PLANO-PERFORMANCE §3) só é invalidado pela gravação do back.
+      await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
       const noAi = await checkoutPost(authApi, party.eventId, 'suggest');
       expect(noAi.status(), 'sem feature_ai: suggest').toBe(403);
       expect(await apiErrorCodes(noAi)).toContain('Entitlement.NotIncludedInPlan');

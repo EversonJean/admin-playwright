@@ -32,6 +32,7 @@ import {
   timesAroundNow,
   waitForHistoryType,
 } from '../../helpers/event-history';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import {
   TRIGGER_TIMEOUT,
   apiTriggerDailyJob,
@@ -321,6 +322,9 @@ test.describe('Fluxo completo 37 — Histórico do evento: equipe, checklist, fi
     browser,
   }) => {
     test.setTimeout(240_000);
+    // O estoque antes de qualquer outra chamada da empresa: ligado por SQL, só
+    // vale se o cache de entitlements (PLANO-PERFORMANCE §3) ainda não a leu.
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_stock');
     // Avaliação do recreador pelo Portal, com nota.
     const { eventId } = await setupAcceptedEvent(authApi, { budget: { eventDate: tenantDayPlus(4) } });
     const { portal } = await setupConfirmedPortalCollaborator(authApi, tenant.tenantId, eventId);
@@ -368,7 +372,6 @@ test.describe('Fluxo completo 37 — Histórico do evento: equipe, checklist, fi
     }
 
     // Empresa sem o estoque: a conferência de materiais com o cadeado, mesmo para o Dono.
-    enableFeatureFlagDirect(tenant.tenantId, 'feature_stock');
     const material = await setupReusableMaterialActivity(authApi, { unitCost: 25 });
     const stockParty = await setupPaidEvent(authApi, {
       activityIds: [material.activityId],
@@ -379,7 +382,12 @@ test.describe('Fluxo completo 37 — Histórico do evento: equipe, checklist, fi
       extra: 1,
     });
     await waitForHistoryType(authApi, stockParty.eventId, 'materials.conference.submitted');
+    // A ativação desligada vai por SQL e o plano do signup é regravado pelo
+    // painel, nesta ordem: a empresa já foi lida, e só a gravação do back
+    // invalida o cache de entitlements (PLANO-PERFORMANCE §3), levando junto a
+    // ativação desligada.
     forceFeatureFlagOffDirect(tenant.tenantId, 'feature_stock');
+    await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_professional');
 
     const withoutStock = await apiGetEventHistory(authApi, stockParty.eventId);
     expect(withoutStock.hiddenCategories ?? [], 'R4: sem o add-on, mesmo com stock.read').toContain('Materials');
@@ -434,10 +442,12 @@ test.describe('Fluxo completo 37 — Histórico do evento: equipe, checklist, fi
     tenant,
   }) => {
     test.setTimeout(300_000);
+    // Os add-ons antes de qualquer chamada da empresa: ligados por SQL, só valem
+    // se o cache de entitlements (PLANO-PERFORMANCE §3) ainda não a leu.
     enableWhatsAppFeaturesDirect(tenant.tenantId);
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_stock');
     const phoneNumberId = seedWhatsappChannelDirect(tenant.tenantId);
     await apiEnableCollaboratorAssistant(authApi);
-    enableFeatureFlagDirect(tenant.tenantId, 'feature_stock');
     const material = await setupReusableMaterialActivity(authApi, { unitCost: 25 });
     const party = await setupPaidEvent(authApi, {
       activityIds: [material.activityId],

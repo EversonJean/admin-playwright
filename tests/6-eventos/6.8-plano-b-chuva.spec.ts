@@ -19,7 +19,8 @@ import {
   apiStartEvent,
 } from '../../helpers/api-event-flow';
 import { createBearerApiContext, signupNewTenant } from '../../helpers/api-client';
-import { enableFeatureFlagDirect, setSubscriptionPlanDirect } from '../../helpers/db-helper';
+import { enableFeatureFlagDirect } from '../../helpers/db-helper';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { fakeOpenAi } from '../../helpers/fake-providers';
 import {
   RainActivity,
@@ -855,8 +856,10 @@ test.describe('Fluxo 6.8 — Plano B de chuva', () => {
     await expect(authPage.getByTestId('rain-plan-suggest-ai')).toBeVisible({ timeout: 20_000 });
     await expect(authPage.getByTestId('rain-plan-suggest')).toBeVisible();
 
-    // Sem o add-on (o teste do signup é do plano que já traz `feature_ai`).
-    setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+    // Sem o add-on (o teste do signup é do plano que já traz `feature_ai`). Pelo
+    // painel, e não por SQL: a empresa já foi lida e o cache de entitlements
+    // (PLANO-PERFORMANCE §3) só é invalidado pela gravação do back.
+    await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
     const ai = await authApi.post(`/api/events/${party.eventId}/rain-plan/suggestions/ai`);
     expect(ai.status()).toBe(403);
     expect(await apiErrorCodes(ai)).toContain('Entitlement.NotIncludedInPlan');

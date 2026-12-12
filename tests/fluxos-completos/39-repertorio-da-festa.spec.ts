@@ -9,7 +9,7 @@ import {
   apiSetAiFeature,
 } from '../../helpers/api-entities';
 import { apiAssignCollaborator, apiConfirmCollaborator, apiPatchEvent } from '../../helpers/api-event-flow';
-import { disableFeatureFlagDirect, enableFeatureFlagDirect, setSubscriptionPlanDirect } from '../../helpers/db-helper';
+import { disableFeatureFlagDirect, enableFeatureFlagDirect } from '../../helpers/db-helper';
 import {
   adminChecklistUrl,
   apiStockBalance,
@@ -17,6 +17,7 @@ import {
   portalChecklistUrl,
   putMaterialMargin,
 } from '../../helpers/material-margin';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { apiGetReadiness, tenantDayPlus, uniqueSuffix } from '../../helpers/rain-plan';
 import {
   addItemBody,
@@ -664,8 +665,11 @@ test.describe('Fluxo completo 39 — Repertório da festa', () => {
     }
 
     // Sem o estoque avançado: nada de estoque, dica nem contagem de faltas.
-    setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+    // A ativação sai por SQL e o plano pelo painel, nesta ordem: a empresa já foi
+    // lida, e só a gravação do back invalida o cache de entitlements
+    // (PLANO-PERFORMANCE §3), levando junto a ativação desligada.
     disableFeatureFlagDirect(tenant.tenantId, 'feature_stock');
+    await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
     const untracked = await apiGetRepertoire(authApi, url);
     const untrackedItem = itemByTitle(untracked, title);
     for (const m of untrackedItem.materials ?? []) {

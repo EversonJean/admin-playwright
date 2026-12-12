@@ -53,6 +53,7 @@ No arquivo da área (`flows/05-budgets.ts`), uma entrada por fluxo, com o **mesm
 - Add-on ligado por `feature(lot, ...)` vale para a empresa do lote inteira: quem carrega vários fluxos juntos não tem mais a "empresa sem o add-on" para a exceção de plano. Para ela, carregue um lote só do fluxo que não liga o add-on (`npm run seed -- 1.1`).
 - Usuário de perfil, de Portal e Super Admin nascem por SQL com a senha `Dev12345!`, copiando o hash do `superadmin@dev.local`: banco sem o seed de desenvolvimento não tem de onde copiar.
 - O back e o banco têm de ser o mesmo par: carga confirmando e-mail num banco e back lendo outro morre em `Auth.EmailNotVerified` (o `lot.ts` diz isso no erro). Para a aplicação de dev, `--db` com o banco dela.
+- `apiCreateBudget` com `packageId` e a mesma atividade em `activityIds` cria o pacote E uma linha avulsa: a atividade entra em dobro no total, e a metade avulsa congela o preço. Orçamento só com pacote passa `activityIds: []` (fluxo 5.12, 2026-12-12).
 - Festa de hoje ou de amanhã não nasce por orçamento (a validade vai até a véspera): o `setupAcceptedEvent` cria no futuro e move a data. Datas da massa saem de `dayPlus`, sempre à frente.
 
 ## Veja também

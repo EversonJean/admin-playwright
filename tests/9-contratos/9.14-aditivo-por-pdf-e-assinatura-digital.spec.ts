@@ -8,7 +8,6 @@ import {
   addendumDocumentFilesDirect,
   disableFeatureFlagDirect,
   enableFeatureFlagDirect,
-  setSubscriptionPlanDirect,
   signatureEnvelopeStatusDirect,
 } from '../../helpers/db-helper';
 import {
@@ -26,6 +25,7 @@ import { createBearerApiContext, signupNewTenant } from '../../helpers/api-clien
 import { apiCompleteOnboarding, apiListNotifications } from '../../helpers/api-entities';
 import { apiGetPaymentPlan } from '../../helpers/api-event-flow';
 import { fakeClicksign } from '../../helpers/fake-providers';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { assertOk, readJson, unwrapList } from '../../helpers/response';
 import { loginAsRole, openSessionPage } from '../../helpers/setup-flows';
 import { snack } from '../../helpers/ui';
@@ -496,8 +496,11 @@ test.describe('Fluxo 9.14 — Aditivo por PDF assinado e assinatura digital', ()
     // O `setupDraftContract` liga o add-on (ativação, que vence o plano) e o signup
     // nasce no `plan_professional`, que também o traz: a empresa sem o add-on é a do
     // `plan_free` com a ativação desligada (molde do `0-infra/entitlement-gates`).
+    // A ativação sai por SQL e o plano pelo painel, nesta ordem: a empresa já foi
+    // lida, e só a gravação do back invalida o cache de entitlements
+    // (PLANO-PERFORMANCE §3), levando junto a ativação desligada.
     disableFeatureFlagDirect(tenant.tenantId, DIGITAL_SIGNATURE);
-    setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+    await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
 
     for (const [route, res] of [
       ['send', await apiTrySendDigital(authApi, id)],

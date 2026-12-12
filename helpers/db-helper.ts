@@ -101,6 +101,16 @@ export function setCreditExpiresAtDirect(creditBalanceId: string, isoDate: strin
  * completo de assinatura de plano.
  *
  * AddonCode usa "e2e_test" pra deixar rastreável que veio dos testes.
+ *
+ * [ALERTA] Vale só ANTES de a empresa usar o sistema no teste. O back guarda o
+ * efetivo de entitlements por empresa por 60 s (PLANO-PERFORMANCE §3) e só o
+ * invalida quando a gravação passa pelo `SaveChanges`; este INSERT não passa.
+ * Depois da primeira chamada que lê entitlements (orçamento, onboarding, quase
+ * todo setup), o add-on só vale quando o cache vencer. Ligue no começo do teste;
+ * trocar o plano depois do uso é pelo painel (`apiChangeTenantPlanBySuperAdmin`,
+ * `helpers/platform-panel.ts`), que invalida e leva junto o que este SQL gravou.
+ * O mesmo vale para `disableFeatureFlagDirect`, `forceFeatureFlagOffDirect` e
+ * as funções que gravam `Subscriptions`.
  */
 export function enableFeatureFlagDirect(tenantId: string, entitlementKey: string): void {
   const safeTenant = tenantId.replace(/'/g, "''");
@@ -597,7 +607,12 @@ export function setSubscriptionActiveDirect(tenantId: string, opts: { keepTrialE
  * Troca o plano da assinatura vigente do tenant, pelo código (`plan_free`,
  * `plan_essential`…). O signup nasce em teste do `plan_professional`, que já
  * traz `feature_ai`: o tenant "sem IA" de um gate de entitlement é o do
- * `plan_free`. O `EntitlementService` não tem cache, então vale no próximo request.
+ * `plan_free`.
+ *
+ * [ALERTA] Vale só antes de a empresa usar o sistema no teste: desde a Etapa 347
+ * o efetivo de entitlements tem cache de 60 s por empresa, invalidado só pela
+ * gravação do back (ver `enableFeatureFlagDirect`). Depois do primeiro uso, use
+ * `apiChangeTenantPlanBySuperAdmin` (`helpers/platform-panel.ts`).
  */
 export function setSubscriptionPlanDirect(tenantId: string, planCode: string): void {
   const safeTenant = tenantId.replace(/'/g, "''");
@@ -1203,6 +1218,17 @@ export function getClientDocumentColumnsDirect(clientId: string): { document: st
   );
   const [document = '', documentHash = ''] = row.split('|');
   return { document, documentHash };
+}
+
+/**
+ * Cliente em `Prospect` sem passar pela conversão do lead: o PUT de cliente
+ * recusa voltar a prospecto (`ClientAppService`), e o único caminho pela API é o
+ * lead convertido, que exige o add-on `feature_leads`. Para o teste que só
+ * precisa do rótulo "(prospecto)" numa lista.
+ */
+export function setClientProspectDirect(clientId: string): void {
+  const safeId = clientId.replace(/'/g, "''");
+  execSql(`UPDATE "Clients" SET "Status" = 'Prospect', "UpdatedAt" = now() WHERE "Id" = '${safeId}';`);
 }
 
 /** `ClientCpf` e `Restrictions` do formulário pós-aceite como estão no banco. */

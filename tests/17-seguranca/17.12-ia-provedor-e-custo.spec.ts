@@ -18,11 +18,11 @@ import {
   enableFeatureFlagDirect,
   seedUserWithRoleDirect,
   seedWhatsappChannelDirect,
-  setSubscriptionPlanDirect,
   setUserRoleDirect,
   userIdByEmailDirect,
 } from '../../helpers/db-helper';
 import { fakeOpenAi } from '../../helpers/fake-providers';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { apiErrorCodes, assertOk, readJson } from '../../helpers/response';
 import { setupAcceptedEvent, setupPortalUser } from '../../helpers/setup-flows';
 import { EventDTO } from '../../helpers/types';
@@ -398,8 +398,10 @@ test.describe('Fluxo 17.12 — IA: provedor BYOK e custo (SEG-E)', () => {
     const provider = await apiCreateProvider(authApi, { model: 'gpt-4o-mini' });
     await openEditForm(authPage, provider.id, 'gpt-4o-mini');
 
-    // O plano perde a IA com a tela aberta.
-    setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+    // O plano perde a IA com a tela aberta. Pelo painel, e não por SQL: a empresa
+    // já foi lida e o cache de entitlements (PLANO-PERFORMANCE §3) só é
+    // invalidado pela gravação do back.
+    await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
     await authPage.getByTestId('ai-provider-form-model').fill('gpt-4.1');
     const blocked = authPage.waitForResponse(
       async (r) => isProviderPut(r, provider.id) && (await apiErrorCodes(r)).includes('Entitlement.NotIncludedInPlan'),

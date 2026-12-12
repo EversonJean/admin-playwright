@@ -447,7 +447,9 @@ test.describe('Fluxo completo 27 — Cadastro pelo CNPJ', () => {
 
       // O cliente volta ao orçamento já selecionado.
       await expect(snack(page, 'Cliente cadastrado e selecionado')).toBeVisible();
-      await expect(page.getByTestId('budget-form-clientId')).toContainText(legalName);
+      // Etapa 359 (PF-M regra 2): o campo "Cliente" virou o `input` do
+      // `app-remote-autocomplete`; o nome escolhido é o valor dele.
+      await expect(page.getByTestId('budget-form-clientId')).toHaveValue(legalName);
 
       // Monta e salva o orçamento.
       await page.getByTestId('budget-form-eventDate').fill(isoDaysFromToday(30));

@@ -163,7 +163,11 @@ test.describe('Fluxo completo 18 — Avaria: cobrar do cliente ou assumir o cust
   }) => {
     test.setTimeout(420_000);
     await apiCompleteOnboarding(authApi);
+    // Os dois add-ons antes de qualquer outra chamada da empresa, inclusive o de
+    // locação que o `setupPaidEventWithDamagedRental` liga de novo: ligados por
+    // SQL, só valem se o cache de entitlements (PLANO-PERFORMANCE §3) ainda não a leu.
     enableFeatureFlagDirect(tenant.tenantId, 'feature_stock');
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
     const material = await setupReusableMaterialActivity(authApi, { unitCost: 25 });
     const s = await setupPaidEventWithDamagedRental(authApi, tenant.tenantId, {
       damaged: ['Damaged', 'Unusable'],

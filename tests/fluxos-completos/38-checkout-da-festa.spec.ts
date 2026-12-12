@@ -5,7 +5,6 @@ import {
   checkoutAiSuggestionHandledCountDirect,
   checkoutRatingHandledCountDirect,
   enableFeatureFlagDirect,
-  setSubscriptionPlanDirect,
 } from '../../helpers/db-helper';
 import {
   CHECKOUT_AI_FEATURE,
@@ -27,6 +26,7 @@ import {
   partyHoursAroundNow,
 } from '../../helpers/event-checkout';
 import { fakeOpenAi } from '../../helpers/fake-providers';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { setupConfirmedPortalCollaborator, tenantDayPlus, uniqueSuffix } from '../../helpers/rain-plan';
 import {
   apiCreateEquipmentType,
@@ -129,10 +129,12 @@ test.describe('Fluxo completo 38 — Checkout da festa', () => {
     tenant,
   }) => {
     test.setTimeout(600_000);
+    // O add-on antes de qualquer outra chamada da empresa: ligado por SQL, só vale
+    // se o cache de entitlements (PLANO-PERFORMANCE §3) ainda não a leu.
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
     const s = uniqueSuffix();
     await apiTurnOnCheckout(authApi);
     await apiSetAiFeature(authApi, VOICE_OF_CLIENT_FEATURE, true);
-    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
 
     // Modelo: uma tarefa que o líder vai descartar.
     const dismissTitle = `Conferir o salão ${s}`;
@@ -489,7 +491,9 @@ test.describe('Fluxo completo 38 — Checkout da festa', () => {
     });
     await fakeOpenAi.scriptNext(t, JSON.stringify({ items: [{ title: `Nao deveria entrar ${t}`, kind: 'Task', reason: 'x' }] }));
     const since = new Date().toISOString();
-    setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+    // Pelo painel, e não por SQL: a empresa já foi lida e o cache de
+    // entitlements (PLANO-PERFORMANCE §3) só é invalidado pela gravação do back.
+    await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
 
     const plain = await apiGetCheckout(authApi, noAiParty.eventId);
     expect(plain.status).toBe('Open');

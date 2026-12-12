@@ -104,6 +104,10 @@ test.describe('Fluxo 16 — Transporte dos brinquedos', () => {
     tenant,
   }) => {
     test.setTimeout(240_000);
+    // Antes de qualquer outra chamada da empresa: o add-on ligado por SQL só vale
+    // se o cache de entitlements (PLANO-PERFORMANCE §3) ainda não a leu, e o
+    // orçamento do `setupAcceptedEvent` já lê.
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
     const date = tenantDayPlus(20);
     const { eventId, clienteId } = await setupAcceptedEvent(authApi, { budget: { eventDate: date } });
     const { rental } = await setupReservedRental(authApi, tenant.tenantId, {
@@ -356,6 +360,8 @@ test.describe('Fluxo 16 — Transporte dos brinquedos', () => {
     tenant,
   }) => {
     test.setTimeout(240_000);
+    // Antes de qualquer outra chamada da empresa (ver o E5).
+    enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
     await apiCompleteOnboarding(authApi);
     const date = tenantDayPlus(20);
     const { eventId, clienteId } = await setupAcceptedEvent(authApi, { budget: { eventDate: date } });

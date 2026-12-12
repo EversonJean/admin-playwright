@@ -106,6 +106,36 @@ export async function apiImpersonationHandoff(
   return (await readJson<{ handoffCode: string }>(res)).handoffCode;
 }
 
+/** Prazo do teste mantido na troca de plano pelo painel (o do signup). */
+const TRIAL_DAYS_ON_PLAN_CHANGE = 14;
+
+/**
+ * Troca o plano da assinatura vigente da empresa pelo Super Admin semeado
+ * (`POST /api/super-admin/tenants/{id}/subscription/change-plan`, step-up
+ * `tenant.subscription.change_plan`), mantendo o período de teste, como o
+ * `setSubscriptionPlanDirect` deixava o status.
+ *
+ * Por que a rota e não o SQL: a gravação passa pelo `SaveChanges` e invalida o
+ * cache de entitlements da empresa (PLANO-PERFORMANCE §3, regra 5), então o
+ * plano novo vale na chamada seguinte mesmo depois de a empresa já ter usado o
+ * sistema no teste. O SQL direto só vale antes da primeira leitura (ver o
+ * `setSubscriptionPlanDirect`). Gravação de add-on por SQL feita antes desta
+ * chamada passa a valer junto, pela mesma invalidação.
+ */
+export async function apiChangeTenantPlanBySuperAdmin(tenantId: string, planCode: string): Promise<void> {
+  const saApi = await seededPanelApi();
+  try {
+    const trialEndsAt = new Date(Date.now() + TRIAL_DAYS_ON_PLAN_CHANGE * 24 * 60 * 60 * 1000).toISOString();
+    const res = await saApi.post(`/api/super-admin/tenants/${tenantId}/subscription/change-plan`, {
+      data: { planCode, billingPeriod: 'Monthly', expiresAt: null, trialEndsAt },
+      headers: { [STEP_UP_HEADER]: await superAdminStepUp(saApi, 'tenant.subscription.change_plan') },
+    });
+    await assertOk(res, 'POST /api/super-admin/tenants/{id}/subscription/change-plan');
+  } finally {
+    await saApi.dispose();
+  }
+}
+
 /** Instante local de São Paulo no formato do `<input type="datetime-local">` (`YYYY-MM-DDTHH:mm`). */
 export function saoPauloLocalInput(instant: Date): string {
   const parts = new Intl.DateTimeFormat('en-CA', {

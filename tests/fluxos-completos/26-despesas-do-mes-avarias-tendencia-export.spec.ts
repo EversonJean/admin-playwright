@@ -29,6 +29,7 @@ import {
   xlsxSheet,
   xlsxSheetNames,
 } from '../../helpers/monthly-expenses';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { tenantDayPlus } from '../../helpers/rain-plan';
 import {
   completeEventWithMaterialLoss,
@@ -569,8 +570,12 @@ test.describe('Fluxo completo 26 — "Despesas do mês": avarias e perdas, tend�
       await expect(authPage.getByTestId(`damages-link-${paid.eventId}`), 'sem rentals.read, sem link').toHaveCount(0);
       await authPage.unroute('**/api/me/permissions');
 
-      // Tenant sem o add-on: o bloco aparece, o link não.
+      // Tenant sem o add-on: o bloco aparece, o link não. A ativação sai por SQL e
+      // o plano do signup é regravado pelo painel, nesta ordem: a empresa já foi
+      // lida, e só a gravação do back invalida o cache de entitlements
+      // (PLANO-PERFORMANCE §3), levando junto a ativação desligada.
       disableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
+      await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_professional');
       expect(dmOf(await monthlyReport(authApi, month)).rentalsEnabled, 'add-on desligado').toBe(false);
       await openMonthlyReport(authPage, month);
       await expect(authPage.getByTestId('monthly-expenses-damages')).toBeVisible();

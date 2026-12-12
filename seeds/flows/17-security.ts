@@ -1,3 +1,5 @@
+import { apiSetCompanyLogo } from '../../helpers/api-entities';
+import { pngBytes } from '../../helpers/binary-files';
 import { seedSuperAdminDirect } from '../../helpers/db-helper';
 import {
   acceptedEvents,
@@ -150,6 +152,17 @@ export const securitySeeds: FlowSeed[] = [
       lot.note('Super Admin com código', 'login na tabela "Como entrar" do lote; abre o painel em "Eventos de segurança" e na ficha das empresas');
       await noteLogins(lot);
       (await extraCompanies(lot)).forEach((c, i) => lot.note(`Outra empresa ${i + 1}: ${c.name}`, `Login do dono: ${c.email} · Senha: ${c.password} · deve continuar conectada quando só a empresa do lote tiver as sessões encerradas`));
+    },
+  },
+  {
+    flow: '17.18',
+    summary: 'A empresa do lote com um logo carregado e 2 outras empresas sem logo, com login do dono, para ver o logo na barra lateral e conferir que outra empresa nunca o recebe.',
+    // Etapa 360 (PF-N1) — o logo vem pela rota própria (CF-01, CE-01, CE-02).
+    run: async (lot) => {
+      await apiSetCompanyLogo(lot.api, pngBytes({ width: 32, height: 16 }));
+      noteCompany(lot);
+      lot.note('Logo da empresa do lote', 'imagem pequena (32 x 16) carregada em Configurações → Empresa; aparece no topo da barra lateral');
+      (await extraCompanies(lot)).forEach((c, i) => lot.note(`Outra empresa ${i + 1}: ${c.name}`, `Login do dono: ${c.email} · Senha: ${c.password} · sem logo: a barra lateral mostra o ícone padrão`));
     },
   },
 ];

@@ -318,6 +318,32 @@ export async function apiSetCompanyDocument(api: APIRequestContext, document = V
 }
 
 /**
+ * PUT /api/company com o logo da empresa (data-URL, como a tela manda). Mesma
+ * submissão completa do `apiSetCompanyDocument`: relê o GET e troca só o logo.
+ */
+export async function apiSetCompanyLogo(api: APIRequestContext, image: Buffer, mimeType = 'image/png'): Promise<void> {
+  const current = await api.get('/api/company');
+  await expectOk(current, 'GET /api/company');
+  const body = (await current.json()) as { data?: Record<string, unknown> } & Record<string, unknown>;
+  const company = (body.data ?? body) as Record<string, unknown>;
+  const res = await api.put('/api/company', {
+    data: {
+      name: company.name,
+      legalName: company.legalName ?? null,
+      document: company.document ?? null,
+      timezone: company.timezone,
+      logoBase64: `data:${mimeType};base64,${image.toString('base64')}`,
+      contactEmail: company.contactEmail ?? null,
+      contactPhone: company.contactPhone ?? null,
+      address: company.address ?? null,
+      billingEmail: company.billingEmail ?? null,
+      businessSegments: null,
+    },
+  });
+  await expectOk(res, 'PUT /api/company (logo)');
+}
+
+/**
  * PUT /api/settings/parameters/{key} — grava o parâmetro do tenant (tela
  * Configurações → Parâmetros). O valor vai como texto, igual à tela; o back
  * converte pelo tipo do catálogo (`SettingDefinitions`).

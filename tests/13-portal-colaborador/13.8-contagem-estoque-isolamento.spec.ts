@@ -1,7 +1,7 @@
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
 import { createBearerApiContext, signupNewTenant } from '../../helpers/api-client';
 import { apiCompleteOnboarding } from '../../helpers/api-entities';
-import { disableFeatureFlagDirect, enableFeatureFlagDirect, setSubscriptionPlanDirect } from '../../helpers/db-helper';
+import { disableFeatureFlagDirect, enableFeatureFlagDirect } from '../../helpers/db-helper';
 import {
   MyStockCount,
   StockCount,
@@ -10,6 +10,7 @@ import {
   setupHomeStock,
   submitStockCount,
 } from '../../helpers/home-stock';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { apiErrorCodes, readJson } from '../../helpers/response';
 import { RoleSession, loginAsRole, openSessionPage } from '../../helpers/setup-flows';
 
@@ -91,8 +92,11 @@ test.describe('Fluxo 13.8 — Contagem do estoque de casa: permissão e isolamen
       expect(untouched.lines.every((l) => l.countedQuantity === null)).toBe(true);
 
       // §3.1: sem o add-on, as escritas do Portal respondem 403 `Entitlement.NotIncludedInPlan`.
-      setSubscriptionPlanDirect(tenant.tenantId, 'plan_free');
+      // A ativação sai por SQL e o plano pelo painel, nesta ordem: a empresa já foi
+      // lida, e só a gravação do back invalida o cache de entitlements
+      // (PLANO-PERFORMANCE §3), levando junto a ativação desligada.
       disableFeatureFlagDirect(tenant.tenantId, 'feature_stock');
+      await apiChangeTenantPlanBySuperAdmin(tenant.tenantId, 'plan_free');
       const gatedSave = await saveStockCountLines(portal.api, count.id, [
         { productId: product.id, countedQuantity: product.quantity },
       ]);
