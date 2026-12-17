@@ -307,4 +307,79 @@ test.describe('Fluxo 9.3 — Geração e formalização', () => {
     await assertOk(contractRes, 'GET /api/contracts/{id}');
     expect((await readJson<{ status: string }>(contractRes)).status).toBe('Draft');
   });
+
+  /**
+   * E70 (PLANO-SIMPLIFICACAO-DO-CODIGO §31 regra 2, Etapa 511; cenário
+   * 9.3/CE-08): a assinatura do cliente chega pelo webhook depois que a versão
+   * de cláusula usada no contrato foi arquivada (a cláusula ganhou e ativou uma
+   * versão nova). O congelamento falha (`Contracts.ClauseVersionInvalidState`),
+   * nada da formalização fica gravado, o webhook responde 200 (D10) e o quadro
+   * da assinatura mostra "Motivo: Falha ao congelar as cláusulas do contrato: …".
+   */
+  test('E70 @flow client signature arriving after the contract clause version was archived: the contract stays unformalized and the signature card shows the freeze failure (9.3/CE-08)', async ({
+    authApi,
+    authPage,
+    tenant,
+  }) => {
+    test.setTimeout(180_000);
+    const { contractId, eventId, templateId } = await setupDraftContract(authApi, tenant.tenantId);
+
+    const templateRes = await authApi.get(`/api/contract-templates/${templateId}`);
+    await assertOk(templateRes, 'GET /api/contract-templates/{id}');
+    const clause = (await readJson<{ clauses: Array<{ clauseId: string; clauseVersionId: string }> }>(templateRes))
+      .clauses[0]!;
+
+    await assertOk(
+      await authApi.post(`/api/contracts/${contractId}/digital-signature/send`, {
+        data: {
+          signerName: 'Cliente E2E',
+          signerEmail: `assinatura-${Date.now()}@e2e.test`,
+          deliveryChannel: 'Email',
+          message: 'Por favor, assine.',
+        },
+      }),
+      'POST /api/contracts/{id}/digital-signature/send',
+    );
+    const envRes = await authApi.get(`/api/contracts/${contractId}/digital-signature`);
+    await assertOk(envRes, 'GET digital-signature envelope');
+    const envelope = await readJson<{ providerDocumentKey: string; providerSignerKey?: string }>(envRes);
+    const before = await readJson<{ status: string }>(await authApi.get(`/api/contracts/${contractId}`));
+    expect(before.status).not.toBe('Formalized');
+
+    // A cláusula ganha uma versão nova e a ativa: a versão que o contrato usa sai para Archived.
+    const issued = await authApi.post(`/api/clauses/${clause.clauseId}/versions`, {
+      data: { bodyHtml: '<p>Clausula revisada.</p>', bodyPlain: 'Clausula revisada.' },
+    });
+    await assertOk(issued, 'POST /api/clauses/{id}/versions');
+    const v2 = await readJson<{ id?: string; versionId?: string }>(issued);
+    await assertOk(
+      await authApi.post(`/api/clauses/${clause.clauseId}/versions/${v2.id ?? v2.versionId}/activate`),
+      'POST /api/clauses/{id}/versions/{versionId}/activate',
+    );
+
+    const trigger = await fakeClicksign.triggerWebhook({
+      event: 'sign',
+      providerDocumentKey: envelope.providerDocumentKey,
+      providerSignerKey: envelope.providerSignerKey,
+    });
+    expect(trigger.backStatus, `webhook sign: ${trigger.backBody}`).toBe(200);
+
+    // O contrato segue sem formalização, e o envelope falha com o motivo.
+    const after = await readJson<{ status: string }>(await authApi.get(`/api/contracts/${contractId}`));
+    expect(after.status, 'contrato sem formalização').toBe(before.status);
+    const failed = await readJson<{ status: string; failureReason: string | null }>(
+      await authApi.get(`/api/contracts/${contractId}/digital-signature`),
+    );
+    expect(failed.status).toBe('Failed');
+    expect(failed.failureReason ?? '').toMatch(/^Falha ao congelar as cláusulas do contrato: .+/);
+
+    // O quadro da assinatura, na aba Contrato da festa, mostra o motivo.
+    await apiCompleteOnboarding(authApi);
+    await authPage.goto(`/app/events/${eventId}`);
+    await authPage.getByRole('tab', { name: 'Contrato', exact: true }).click();
+    await expect(authPage.getByTestId('digital-signature-status')).toBeVisible({ timeout: 20_000 });
+    await expect(authPage.getByTestId('digital-signature-failure')).toContainText(
+      'Motivo: Falha ao congelar as cláusulas do contrato:',
+    );
+  });
 });

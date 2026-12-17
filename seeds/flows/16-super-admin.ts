@@ -1,8 +1,10 @@
-import { seedSuperAdminDirect } from '../../helpers/db-helper';
+import { createApiContext, signupAndConfirm } from '../../helpers/api-client';
+import { seedSuperAdminDirect, setTrialEndDirect } from '../../helpers/db-helper';
 import { acceptedEvents, extraCompanies, noteEvents, superAdminLogin, whatsappChannel } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { Lot } from '../lib/lot';
+import { Lot, LOT_PASSWORD } from '../lib/lot';
 import { noteCompany, notePeopleSheets, noteRoleUsers } from '../lib/notes';
+import { randomCompanyName, randomPeople } from '../lib/random';
 
 /** O acesso do Super Admin e três empresas no banco: a do lote e mais duas. */
 async function notePlatform(lot: Lot): Promise<void> {
@@ -87,6 +89,27 @@ export const superAdminSeeds: FlowSeed[] = [
       }
       notePeopleSheets(lot, 'operador novo', 'operador');
       noteCompany(lot);
+    },
+  },
+  {
+    flow: '16.18',
+    summary: 'O acesso do Super Admin e 3 empresas próprias com o período de teste vencido ontem, para "Expirar testes vencidos" encerrar as três; nenhuma tem fatura atrasada.',
+    run: async (lot) => {
+      superAdminLogin(lot);
+      lot.note('Super Admin', 'login na tabela "Como entrar" do lote');
+      for (let i = 1; i <= 3; i++) {
+        const [owner] = randomPeople(lot.rng, lot.id, 1, `varredura${i}`);
+        const name = randomCompanyName(lot.rng, `${lot.id}-varredura-${i}`);
+        const anon = await createApiContext();
+        try {
+          const company = await signupAndConfirm(anon, { companyName: name, adminName: owner!.name, adminEmail: owner!.email, adminPassword: LOT_PASSWORD });
+          // Teste vencido ontem, no fuso da empresa: é o estado em que a varredura começa.
+          setTrialEndDirect(company.tenantId, 'America/Sao_Paulo', -1);
+        } finally {
+          await anon.dispose();
+        }
+        lot.note(`Empresa com teste vencido ${i}: ${name}`, `teste gratuito terminou ontem · Login do dono: ${owner!.email} · Senha: ${LOT_PASSWORD}`);
+      }
     },
   },
 ];

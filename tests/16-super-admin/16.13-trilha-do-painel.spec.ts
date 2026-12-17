@@ -64,6 +64,14 @@ function trailRows(page: Page): Locator {
   return page.locator('[data-testid^="audit-log-row-"]');
 }
 
+/** "Operador" é uma lista pelo nome (revisão pós-entrega da Etapa 346): escolhe o operador nela. */
+async function filterByOperator(page: Page, operator: EnrolledOperator): Promise<void> {
+  const select = page.getByTestId('audit-log-filter-operator');
+  await select.click();
+  await page.getByTestId(`audit-log-filter-operator-option-${operator.id}`).click();
+  await expect(select).toContainText(operator.name);
+}
+
 async function openTenantDetail(page: Page, tenantId: string, name: string): Promise<void> {
   await page.goto(`${SUPER_ADMIN_URL}/super-admin/tenants/${tenantId}`);
   await expect(page.getByTestId('tenant-detail-name')).toHaveText(name, { timeout: 30_000 });
@@ -192,7 +200,7 @@ test.describe('Fluxo 16.13 — Confirmação de segurança e trilha do painel (S
 
       // E a mesma coisa na tela "Trilha do painel".
       await page.goto(`${SUPER_ADMIN_URL}/super-admin/audit-log`);
-      await page.getByTestId('audit-log-filter-operator').fill(operator.id);
+      await filterByOperator(page, operator);
       await page.getByTestId('audit-log-filter-action').fill('tenant.suspend');
       await expect(trailRows(page)).toHaveCount(3, { timeout: 30_000 });
       for (const row of suspendRows) {
@@ -233,7 +241,7 @@ test.describe('Fluxo 16.13 — Confirmação de segurança e trilha do painel (S
       const byOperator = page.waitForResponse(
         (r) => r.url().includes('/api/super-admin/audit-log') && r.url().includes(`operatorUserId=${operator.id}`),
       );
-      await page.getByTestId('audit-log-filter-operator').fill(operator.id);
+      await filterByOperator(page, operator);
       expect((await byOperator).ok(), 'lista filtrada por operador').toBe(true);
       await expect(page.getByTestId('audit-log-list')).toBeVisible({ timeout: 30_000 });
       await expect(rows.first()).toBeVisible();
@@ -263,7 +271,8 @@ test.describe('Fluxo 16.13 — Confirmação de segurança e trilha do painel (S
 
       // "Limpar" tira todos os filtros.
       await page.getByTestId('audit-log-clear-filters').click();
-      await expect(page.getByTestId('audit-log-filter-operator')).toHaveValue('');
+      await expect(page.getByTestId('audit-log-filter-operator')).toContainText('Todos os operadores');
+      await expect(page.getByTestId('audit-log-filter-operator')).not.toContainText(operator.name);
       await expect(page.getByTestId('audit-log-filter-action')).toHaveValue('');
       await expect(rows.first()).toBeVisible({ timeout: 30_000 });
 
@@ -390,7 +399,7 @@ test.describe('Fluxo 16.13 — Confirmação de segurança e trilha do painel (S
       });
 
       await page.goto(`${SUPER_ADMIN_URL}/super-admin/audit-log`);
-      await page.getByTestId('audit-log-filter-operator').fill(operator.id);
+      await filterByOperator(page, operator);
       for (const [action, list] of [
         ['tenant.addon.activate', addonRows],
         ['platform_ai.tenant.update', aiRows],
