@@ -146,7 +146,7 @@ export const budgetSeeds: FlowSeed[] = [
       const budgets: SeededBudget[] = [];
       for (let i = 0; i < RECORDS_PER_FLOW; i++) {
         const activityName = `${names[i]!} (valor ${i + 1})`;
-        const activity = await apiCreateActivity(lot.api, { name: activityName, pricePerChild: prices[i]!, description: `${activityName} para festas infantis` });
+        const activity = await apiCreateActivity(lot.api, { name: activityName, price: prices[i]!, description: `${activityName} para festas infantis` });
         lot.note(`Atividade ${i + 1}: ${activityName}`, `R$ ${prices[i]!},00 por criança`);
         const packageName = `${packageNames[i]!} (valor ${i + 1})`;
         const pkg = await apiCreatePackage(lot.api, { name: packageName, activityIds: [activity.id] });

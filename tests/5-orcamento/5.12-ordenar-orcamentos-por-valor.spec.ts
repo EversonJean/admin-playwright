@@ -45,8 +45,8 @@ async function detailTotal(api: APIRequestContext, budgetId: string): Promise<nu
   return ((await apiGetBudget(api, budgetId)) as unknown as { total: number }).total;
 }
 
-/** PUT /api/activities/{id} é estado completo: relê o cadastro e troca só o preço por criança. */
-async function apiSetActivityPrice(api: APIRequestContext, activityId: string, pricePerChild: number): Promise<void> {
+/** PUT /api/activities/{id} é estado completo: relê o cadastro e troca só o preço (por criança). */
+async function apiSetActivityPrice(api: APIRequestContext, activityId: string, price: number): Promise<void> {
   const get = await api.get(`/api/activities/${activityId}`);
   await assertOk(get, 'GET /api/activities/{id}');
   const a = await readJson<{
@@ -70,7 +70,7 @@ async function apiSetActivityPrice(api: APIRequestContext, activityId: string, p
     data: {
       name: a.name,
       category: a.category,
-      pricePerChild,
+      price,
       minAge: a.minAge,
       maxAge: a.maxAge,
       durationMinutes: a.durationMinutes,
@@ -93,13 +93,13 @@ async function apiSetActivityPrice(api: APIRequestContext, activityId: string, p
   await assertOk(res, 'PUT /api/activities/{id}');
 }
 
-/** Orçamento em rascunho com um pacote de uma atividade de `pricePerChild`. */
+/** Orçamento em rascunho com um pacote de uma atividade de `price` por criança. */
 async function budgetWithPackagePrice(
   api: APIRequestContext,
   clientId: string,
-  pricePerChild: number,
+  price: number,
 ): Promise<{ budget: CreatedEntity; activityId: string }> {
-  const activity = await apiCreateActivity(api, { pricePerChild });
+  const activity = await apiCreateActivity(api, { price });
   const pkg = await apiCreatePackage(api, { activityIds: [activity.id] });
   // Só o pacote: a mesma atividade em `activityIds` viraria também linha avulsa,
   // que congela o preço e entraria em dobro no total.

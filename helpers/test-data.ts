@@ -36,7 +36,9 @@ export const fakeActivity = () => {
     name: `Pula-pula ${id}`,
     description: 'Atividade de teste E2E',
     durationMinutes: 60,
-    pricePerChild: 50,
+    // Etapa 374 — era `pricePerChild`; a base vem em `priceMode`.
+    price: 50,
+    priceMode: 'PerChild' as 'PerChild' | 'PerParty',
     minChildren: 5,
     maxChildren: 30,
     minAgeYears: 3,

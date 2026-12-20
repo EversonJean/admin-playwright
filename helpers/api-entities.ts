@@ -72,6 +72,8 @@ export interface ActivityProductInput {
   productId: string;
   qtyPerChild: number;
   isChecklistOnly: boolean;
+  /** Etapa 368: "1 unidade rende X crianças"; com ele o back deriva a quantidade (mande `qtyPerChild: 0`). */
+  childrenPerUnit?: number;
 }
 
 /** Adequação a local fechado (Etapa 222, `ActivityIndoorSuitability`). */
@@ -99,6 +101,8 @@ export async function apiCreateActivity(
   overrides: Partial<ReturnType<typeof fakeActivity>> & {
     activityProducts?: ActivityProductInput[];
     filledByRepertoire?: boolean;
+    /** Etapa 370: pessoas dedicadas, só para a simulação do catálogo; omitido = não informado. */
+    dedicatedPeople?: number;
   } & ActivityRainInput = {},
 ): Promise<CreatedEntity & { name: string }> {
   const fake = { ...fakeActivity(), ...overrides };
@@ -108,7 +112,8 @@ export async function apiCreateActivity(
       category: overrides.category ?? 'Recreação',
       description: fake.description,
       durationMinutes: fake.durationMinutes,
-      pricePerChild: fake.pricePerChild,
+      price: fake.price,
+      priceMode: fake.priceMode,
       minChildren: fake.minChildren,
       maxChildren: fake.maxChildren,
       minAge: fake.minAgeYears,
@@ -121,6 +126,7 @@ export async function apiCreateActivity(
       rainSubstituteActivityIds: overrides.rainSubstituteActivityIds ?? [],
       // Etapa 299: obrigatório no POST (NotNull no validator); sem ele, 400.
       filledByRepertoire: overrides.filledByRepertoire ?? false,
+      dedicatedPeople: overrides.dedicatedPeople ?? null,
     },
   });
   await expectOk(res, 'apiCreateActivity');
@@ -164,8 +170,13 @@ export async function apiCreateProduct(
   api: APIRequestContext,
   overrides: {
     name?: string;
+    unit?: string;
     unitCost?: number;
+    /** Perda esperada, em %. */
+    wastePercent?: number;
     isReusable?: boolean;
+    /** Vida útil do reutilizável, em festas. */
+    lifeExpectancyEvents?: number;
     activityProducts?: ProductActivityLinkInput[];
     preparationSteps?: PreparationStepInput[];
   } = {},
@@ -174,9 +185,11 @@ export async function apiCreateProduct(
     data: {
       name: overrides.name ?? `Produto E2E ${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       category: 'Materiais',
-      unit: 'un',
+      unit: overrides.unit ?? 'un',
       unitCost: overrides.unitCost ?? 1.5,
+      wastePercent: overrides.wastePercent ?? 0,
       isReusable: overrides.isReusable ?? false,
+      lifeExpectancyEvents: overrides.lifeExpectancyEvents ?? null,
       activityProducts: overrides.activityProducts ?? [],
       ...(overrides.preparationSteps
         ? {
@@ -248,24 +261,29 @@ export async function apiSetCollaboratorStatus(
   await expectOk(res, `apiSetCollaboratorStatus(${status})`);
 }
 
+/** Preço do pacote (`PackagePricingStrategy`), só com os campos da estratégia escolhida. */
+export type PackagePricingInput =
+  | { pricingStrategy: 'Calculated'; discountPercentage: number }
+  | { pricingStrategy: 'FixedPerChild'; fixedPricePerChild: number }
+  | { pricingStrategy: 'FixedFlat'; flatPrice: number; flatMaxChildren: number; extraPerChildAfterFlat: number };
+
 /**
  * POST /api/packages — pacote ATIVO com as atividades dadas (estratégia
  * `Calculated` sem desconto, 1 a 50 crianças), para o orçamento referenciar pelo `packageId`.
- * Nome único por `Date.now()`.
+ * Nome único por `Date.now()`. `pricing` troca a estratégia e o preço.
  */
 export async function apiCreatePackage(
   api: APIRequestContext,
-  input: { activityIds: string[]; name?: string },
+  input: { activityIds: string[]; name?: string; pricing?: PackagePricingInput; includedCollaborators?: number },
 ): Promise<CreatedEntity & { name: string }> {
   const res = await api.post('/api/packages', {
     data: {
       name: input.name ?? `Pacote E2E ${Date.now()}`,
       minChildren: 1,
       maxChildren: 50,
-      includedCollaborators: 2,
-      pricingStrategy: 'Calculated',
+      includedCollaborators: input.includedCollaborators ?? 2,
       // `Calculated` exige o desconto (0 = soma das atividades sem abatimento).
-      discountPercentage: 0,
+      ...(input.pricing ?? { pricingStrategy: 'Calculated', discountPercentage: 0 }),
       activities: input.activityIds.map((activityId) => ({ activityId, quantity: 1 })),
       status: 'Active',
     },

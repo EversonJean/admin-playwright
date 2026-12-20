@@ -122,13 +122,13 @@ export function clients(lot: Lot): Promise<SeededClient[]> {
   });
 }
 
-export function activities(lot: Lot): Promise<Array<Named & { pricePerChild: number }>> {
+export function activities(lot: Lot): Promise<Array<Named & { price: number }>> {
   return lot.once('activities', async () => {
-    const out: Array<Named & { pricePerChild: number }> = [];
+    const out: Array<Named & { price: number }> = [];
     for (const name of lot.rng.take(ACTIVITY_NAMES, RECORDS_PER_FLOW)) {
-      const pricePerChild = lot.rng.int(3, 9) * 10;
-      const created = await apiCreateActivity(lot.api, { name, pricePerChild, description: `${name} para festas infantis` });
-      out.push({ id: created.id, name, pricePerChild });
+      const price = lot.rng.int(3, 9) * 10;
+      const created = await apiCreateActivity(lot.api, { name, price, description: `${name} para festas infantis` });
+      out.push({ id: created.id, name, price });
     }
     return out;
   });

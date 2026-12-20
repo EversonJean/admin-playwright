@@ -44,7 +44,7 @@ export async function noteLeads(lot: Lot, desiredFirstDay?: number): Promise<voi
 }
 
 export async function noteActivities(lot: Lot): Promise<void> {
-  (await activities(lot)).forEach((a, i) => lot.note(`Atividade ${i + 1}: ${a.name}`, `R$ ${a.pricePerChild},00 por criança`));
+  (await activities(lot)).forEach((a, i) => lot.note(`Atividade ${i + 1}: ${a.name}`, `R$ ${a.price},00 por criança`));
 }
 
 export async function noteProducts(lot: Lot): Promise<void> {

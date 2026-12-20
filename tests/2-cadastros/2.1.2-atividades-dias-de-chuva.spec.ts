@@ -22,7 +22,8 @@ interface ActivityDetail {
   minAge: number;
   maxAge: number;
   durationMinutes: number;
-  pricePerChild: number;
+  price: number;
+  priceMode: string;
   minChildren: number;
   maxChildren: number;
   status: string;
@@ -50,7 +51,8 @@ async function putSubstitutes(
     data: {
       name: detail.name,
       category: detail.category,
-      pricePerChild: detail.pricePerChild,
+      price: detail.price,
+      priceMode: detail.priceMode,
       minAge: detail.minAge,
       maxAge: detail.maxAge,
       durationMinutes: detail.durationMinutes,

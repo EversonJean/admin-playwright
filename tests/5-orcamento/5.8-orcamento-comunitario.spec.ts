@@ -210,7 +210,7 @@ test.describe('Fluxo 5.8 — Orçamento comunitário', () => {
     test.setTimeout(180_000);
     const client = await apiCreateClient(authApi, { name: `Escola Estadual E2E ${uid()}` });
     // Valores com centavos próprios, para a busca no PDF não casar por acaso.
-    const activity = await apiCreateActivity(authApi, { pricePerChild: 13.37 });
+    const activity = await apiCreateActivity(authApi, { price: 13.37 });
     const budget = await apiCreateBudget(authApi, {
       clientId: client.id,
       activityIds: [activity.id],
