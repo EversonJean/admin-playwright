@@ -168,6 +168,10 @@ export default defineConfig({
             ConnectionStrings__Default: BACK_CONNECTION_STRING,
             Kestrel__Endpoints__Https__Url: BACK_URL,
             Email__FrontBaseUrl: FRONT_URL,
+            // PLANO-SUBDOMINIO-POR-EMPRESA D16: o dominio publico do e2e e o
+            // front deste clone; o endereco da empresa abre como
+            // http://<endereco>.localhost:<porta do front>/.
+            PublicSite__BaseUrl: FRONT_URL,
             // Etapas 339 e 342: o link de senha e o de inscrição do operador
             // apontam para o painel deste clone, não para o 4201 do E2E.json.
             Email__SuperAdminFrontBaseUrl: SUPER_ADMIN_URL,
