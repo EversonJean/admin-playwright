@@ -970,8 +970,10 @@ test.describe('Fluxo 17.5 — Sessão, MFA obrigatório e tokens de uso único',
     }
 
     // A aba logada com a senha antiga: o próximo request toma 401 e ela volta ao login.
+    // A tela de Seguranca so chama `/api/auth/*`; o pedido fora dali vinha do card de introducao
+    // (`/api/onboarding/status`), que desde a Etapa 352 guarda o status por 60 s.
     const unauthorized = authPage.waitForResponse(
-      (r) => r.url().includes('/api/') && !r.url().includes('/api/auth/') && r.status() === 401,
+      (r) => new URL(r.url()).pathname === '/api/auth/sessions' && r.status() === 401,
     );
     await authPage.getByTestId('user-menu-trigger').click();
     await authPage.getByTestId('user-menu-settings').click();
