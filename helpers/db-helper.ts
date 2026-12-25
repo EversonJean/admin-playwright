@@ -495,7 +495,7 @@ export function seedConnectedWhatsappTenantDirect(
  */
 export function seedUserWithRoleDirect(input: {
   tenantId: string;
-  role: 'Owner' | 'Admin' | 'Manager' | 'Financial';
+  role: 'Owner' | 'Admin' | 'Manager' | 'Financial' | RoleWithoutPermissions;
   emailPrefix?: string;
 }): { email: string; password: string } {
   const safeTenant = input.tenantId.replace(/'/g, "''");
@@ -519,6 +519,36 @@ export function seedUserWithRoleDirect(input: {
        true, 0, ${NEW_SECURITY_STAMP_SQL}, now(), now(), false);
   `);
   return { email, password: 'Dev12345!' };
+}
+
+/** Nome do papel criado por `createRoleWithoutPermissionsDirect`. */
+export type RoleWithoutPermissions = `${number}`;
+
+/**
+ * Papel só deste teste: o do Dono sem as permissions dadas. Serve ao "usuário sem
+ * a permission X" quando nenhum perfil do sistema fica sem ela. Não mexe nos
+ * perfis do sistema, que são globais e valem para os testes em paralelo.
+ *
+ * [NOTA] O nome é um número porque o back guarda o papel como o enum `UserRole` em
+ * texto: um número fora do enum é lido e gravado como está, e o
+ * `PermissionService` acha as permissions pelo nome.
+ */
+export function createRoleWithoutPermissionsDirect(permissions: string[]): RoleWithoutPermissions {
+  const name: RoleWithoutPermissions = `${1_000_000 + Math.floor(Math.random() * 2_000_000_000)}`;
+  const codes = permissions.map((code) => `'${code.replace(/'/g, "''")}'`).join(', ');
+  const known = execSql(`SELECT count(*) FROM "Permissions" WHERE "Code" IN (${codes});`);
+  if (Number(known) !== permissions.length) throw new Error(`permission inexistente em: ${permissions.join(', ')}`);
+  execSql(`
+    INSERT INTO "Roles" ("Id", "Name", "IsSystemRole", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES (gen_random_uuid(), '${name}', false, now(), now(), false);
+    INSERT INTO "RolePermissions" ("RoleId", "PermissionId")
+    SELECT (SELECT "Id" FROM "Roles" WHERE "Name" = '${name}'), rp."PermissionId"
+      FROM "RolePermissions" rp
+      JOIN "Roles" r ON r."Id" = rp."RoleId" AND r."Name" = 'Owner'
+      JOIN "Permissions" p ON p."Id" = rp."PermissionId"
+     WHERE p."Code" NOT IN (${codes});
+  `);
+  return name;
 }
 
 /**
@@ -898,6 +928,47 @@ export function completeEventInThePastDirect(eventId: string, hoursAgo: number):
        SET "EventDate" = current_date - 1, "EndDate" = current_date - 1,
            "Status" = 'Completed', "CompletedAt" = now() - interval '${safeHours} hours'
      WHERE "Id" = '${safeId}';
+  `);
+}
+
+/** Números do `RefusalReasonCategory` do back. */
+const REFUSAL_CATEGORY = { Price: 1, DateUnavailable: 2 } as const;
+
+/**
+ * Análise do Raio-X já concluída para a recusa vigente do orçamento (fluxo 5.20).
+ * Direto no banco porque quem conclui é o worker, com um provedor de IA. O evento
+ * da recusa pode ter criado a análise pendente antes: a chave é a mesma, e a linha
+ * vira concluída.
+ */
+export function seedCompletedRefusalAnalysisDirect(
+  budgetId: string,
+  analysis: { category: keyof typeof REFUSAL_CATEGORY; summary: string; lostValue: number },
+): void {
+  execSql(`
+    INSERT INTO "RefusalAnalyses"
+      ("Id", "TenantId", "SourceType", "SourceId", "SourceClosedAt", "Status", "AttemptCount", "ProcessedAt",
+       "Category", "Confidence", "Summary", "LostValue", "SourceReason", "RelatedBudgetId", "CreatedAt", "UpdatedAt", "IsDeleted")
+    SELECT gen_random_uuid(), "TenantId", 2, "Id", "RefusedAt", 2, 1, now(),
+           ${REFUSAL_CATEGORY[analysis.category]}, 0.95, '${analysis.summary.replace(/'/g, "''")}', ${analysis.lostValue},
+           "RefusalReason", "Id", now(), now(), false
+      FROM "Budgets" WHERE "Id" = '${budgetId.replace(/'/g, "''")}'
+    ON CONFLICT ("TenantId", "SourceType", "SourceId", "SourceClosedAt") DO UPDATE
+       SET "Status" = 2, "ProcessedAt" = now(), "NextAttemptAt" = NULL, "Category" = EXCLUDED."Category",
+           "Confidence" = EXCLUDED."Confidence", "Summary" = EXCLUDED."Summary", "UpdatedAt" = now();
+  `);
+}
+
+/** Uso de IA do mês igual a `tokens`: o saldo esgotado (50.000 no período de teste) sem milhares de chamadas. */
+export function seedAiTokensUsedDirect(tenantId: string, tokens: number): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeTokens = Math.trunc(tokens);
+  execSql(`
+    INSERT INTO "AiUsageLogs"
+      ("Id", "TenantId", "Provider", "Model", "Action", "PromptTokens", "CompletionTokens", "TotalTokens",
+       "CostUsd", "Source", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      (gen_random_uuid(), '${safeTenant}', 'OpenAi', 'fake-gpt-4-e2e', 'ProposeBudget', ${safeTokens}, 0, ${safeTokens},
+       0, 'Global', now(), now(), false);
   `);
 }
 

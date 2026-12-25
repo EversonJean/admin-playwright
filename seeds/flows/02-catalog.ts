@@ -2,7 +2,7 @@ import { apiCreateActivity, apiCreateCollaboratorLevel, apiSetAiFeature } from '
 import { apiCreateBudget, apiSendBudget } from '../../helpers/api-event-flow';
 import { assertOk, readJson } from '../../helpers/response';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
-import { acceptedEvents, activities, clients, eventCategories, feature, Named, noteBudgets, noteEvents, partners, products, SeededBudget, SentBudget } from '../lib/builders';
+import { acceptedEvents, activities, clients, eventCategories, Named, noteBudgets, noteEvents, partners, products, SeededBudget, SentBudget, superAdminLogin } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 import { noteActivities, noteClients, noteNamed, notePackages, notePartners, notePeopleSheets, notePortalUsers, noteProducts, noteRoleUsers } from '../lib/notes';
@@ -488,15 +488,16 @@ export const catalogSeeds: FlowSeed[] = [
   },
   {
     flow: '2.16',
-    summary: 'O add-on de IA e o recurso "Ler a tabela de preços com IA" ligados na Central de IA; 3 atividades ativas de 60 min, sem material: "Pula-pula gigante" (R$ 25,00 por criança), "Show de bolhas" (por festa, R$ 350,00) e "Oficina de cupcake" (R$ 30,00 por criança); 2 pacotes ativos de 10 a 30 crianças: "Oficina de cupcake" (fixo, R$ 45,00 por criança, o mesmo nome da atividade) e "Combo alegria" (calculado, 10% sobre o pula-pula e a oficina); a tabela de exemplo para colar, com os nomes do lote; um usuário de cada perfil.',
+    summary: 'O recurso "Ler a tabela de preços com IA" ligado na Central de IA (a IA vem do plano da empresa); 3 atividades ativas de 60 min, sem material: "Pula-pula gigante" (R$ 25,00 por criança), "Show de bolhas" (por festa, R$ 350,00) e "Oficina de cupcake" (R$ 30,00 por criança); 2 pacotes ativos de 10 a 30 crianças: "Oficina de cupcake" (fixo, R$ 45,00 por criança, o mesmo nome da atividade) e "Combo alegria" (calculado, 10% sobre o pula-pula e a oficina); a tabela de exemplo para colar, com os nomes do lote; um usuário de cada perfil.',
     run: async (lot) => {
       // Etapa 375 — uma linha por caso da prévia: casa por criança, casa por
       // festa, nome ambíguo (atividade e pacote com o mesmo nome), pacote
       // calculado (não aplicável) e um nome que não existe. Os preços de hoje
       // (25, 350, 30, 45) e os da tabela (28/30, 380/400, 33) nunca coincidem.
-      await feature(lot, 'feature_ai');
+      // Sem o `feature(lot, 'feature_ai')`, pelo motivo do 2.17 (CE-10).
       await lot.once('aiPriceTableCard', () => apiSetAiFeature(lot.api, 'ai_price_table', true));
-      lot.note('Ler a tabela de preços com IA', 'add-on de IA ligado e o recurso "Ler a tabela de preços com IA" ligado na Central de IA');
+      lot.note('Ler a tabela de preços com IA', 'recurso ligado na Central de IA');
+      superAdminLogin(lot);
       const jump = await partyActivity(lot, 'readingJump', { name: `Pula-pula gigante ${lot.id}`, price: 25, dedicatedPeople: 0, activityProducts: [] });
       lot.note(`Atividade por criança: ${jump.name}`, 'R$ 25,00 por criança · sem material');
       const bubbles = await partyActivity(lot, 'readingBubbles', {
@@ -525,16 +526,18 @@ export const catalogSeeds: FlowSeed[] = [
   },
   {
     flow: '2.17',
-    summary: 'O add-on de IA e o recurso "Montar a lista de materiais com IA" ligados na Central de IA; 3 atividades ativas de 60 min, sem material: "Oficina de slime", "Pintura de camisetas" e "Oficina de massinha"; 4 produtos ativos, sem custo informado: "Ativador de slime" e "Corante alimentício" (consumíveis, frasco), "Bacia plástica" (reutilizável) e "Bacia descartável" (consumível), os dois últimos de nome parecido; um usuário de cada perfil.',
+    summary: 'O recurso "Montar a lista de materiais com IA" ligado na Central de IA (a IA vem do plano da empresa); 3 atividades ativas de 60 min, sem material: "Oficina de slime", "Pintura de camisetas" e "Oficina de massinha"; 4 produtos ativos, sem custo informado: "Ativador de slime" e "Corante alimentício" (consumíveis, frasco), "Bacia plástica" (reutilizável) e "Bacia descartável" (consumível), os dois últimos de nome parecido; um usuário de cada perfil.',
     run: async (lot) => {
       // Etapa 376 — o casamento da sugestão é pelo nome exato normalizado: os
       // produtos ficam sem o código do lote (a empresa é nova a cada lote) e
       // fora do `PRODUCT_NAMES` do `products(lot)`, para não dar 409 quando a
       // carga junta outro fluxo. As duas bacias dão o caminho "parecidos" com
       // um reutilizável e um consumível.
-      await feature(lot, 'feature_ai');
+      // Sem o `feature(lot, 'feature_ai')`: o plano do signup já tem IA, e o
+      // add-on à parte sobreviveria à troca para o plano "Free" do CE-04.
       await lot.once('aiMaterialListCard', () => apiSetAiFeature(lot.api, 'ai_material_list', true));
-      lot.note('Montar a lista de materiais com IA', 'add-on de IA ligado e o recurso "Montar a lista de materiais com IA" ligado na Central de IA');
+      lot.note('Montar a lista de materiais com IA', 'recurso ligado na Central de IA');
+      superAdminLogin(lot);
       for (const [key, name] of [['slime', 'Oficina de slime'], ['shirts', 'Pintura de camisetas'], ['clay', 'Oficina de massinha']] as const) {
         const activity = await partyActivity(lot, `aiMaterials:${key}`, { name: `${name} ${lot.id}`, price: 30, dedicatedPeople: null, activityProducts: [] });
         lot.note(`Atividade sem material: ${activity.name}`, 'R$ 30,00 por criança · 60 min · "Produtos utilizados" vazio');

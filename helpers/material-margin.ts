@@ -123,10 +123,10 @@ export const portalChecklistUrl = (eventId: string) => `/api/portal/my-events/${
 
 // ─────────────────────────── estoque ───────────────────────────
 
-export async function apiPurchase(api: APIRequestContext, productId: string, quantity: number): Promise<void> {
+export async function apiPurchase(api: APIRequestContext, productId: string, quantity: number, unitCost = 1.5): Promise<void> {
   await assertOk(
     await api.post('/api/stock/movements', {
-      data: { productId, type: 'Purchase', quantity, unitCost: 1.5, supplierName: 'Fornecedor E2E' },
+      data: { productId, type: 'Purchase', quantity, unitCost, supplierName: 'Fornecedor E2E' },
     }),
     'POST /api/stock/movements',
   );

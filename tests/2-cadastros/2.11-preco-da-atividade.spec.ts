@@ -291,7 +291,7 @@ test.describe('Fluxo 2.11 — Preço da atividade', () => {
     const activity = await createLiveCharacter(authApi);
 
     await openActivityPrice(authPage, activity.id);
-    await expect(partyTerm(authPage, 'People')).toContainText('Cadastre os níveis da equipe para ver este custo');
+    await expect(partyTerm(authPage, 'People')).toContainText('Informe a tabela de cachê por nível para ver este custo');
     await expect(partyTerm(authPage, 'People')).not.toContainText(/R\$/);
     await expect(authPage.getByTestId('activity-price-card-party-leftover-label')).toHaveText(
       'Sobra antes de pessoas dedicadas',

@@ -32,6 +32,7 @@ import {
   ensureTriggerWhatsAppTemplateDirect,
   seedCollaboratorPortalUserDirect,
   seedConnectedWhatsappTenantDirect,
+  whatsAppTemplateIdByNameDirect,
   seedUserWithRoleDirect,
 } from '../../helpers/db-helper';
 import { addCompanyExpense, addEventExpense } from '../../helpers/monthly-expenses';
@@ -93,7 +94,7 @@ export type SeededClient = Person & { id: string };
 const SIGNUP_PLAN_CODE = 'plan_professional';
 
 /**
- * Liga um add-on da empresa do lote, uma vez.
+ * Liga um ou mais add-ons da empresa do lote, uma vez.
  *
  * [ALERTA] O `feature` é chamado no meio da carga, quando a empresa do lote já
  * usou o sistema (orçamento, festa), e o back guarda o efetivo de entitlements
@@ -101,10 +102,12 @@ const SIGNUP_PLAN_CODE = 'plan_professional';
  * do `enableFeatureFlagDirect` sozinho daria 403 na chamada seguinte. Por isso,
  * depois do SQL, o plano do signup é reaplicado pelo painel
  * (`apiChangeTenantPlanBySuperAdmin`), que invalida o cache e leva o add-on junto.
+ * Dois add-ons do mesmo fluxo vão na MESMA chamada: cada reaplicação gasta um
+ * step-up do limite de 5 entradas por minuto da aplicação de desenvolvimento.
  */
-export function feature(lot: Lot, key: string): Promise<void> {
-  return lot.once(`feature:${key}`, async () => {
-    enableFeatureFlagDirect(lot.company.tenantId, key);
+export function feature(lot: Lot, ...keys: string[]): Promise<void> {
+  return lot.once(`feature:${keys.join('+')}`, async () => {
+    for (const key of keys) enableFeatureFlagDirect(lot.company.tenantId, key);
     await apiChangeTenantPlanBySuperAdmin(lot.company.tenantId, SIGNUP_PLAN_CODE);
   });
 }
@@ -910,12 +913,13 @@ export function contractTemplates(lot: Lot): Promise<Named[]> {
  * `BudgetAccepted`, Etapa 309) vinculado à WABA da empresa: sem o vínculo, o
  * resumo do evento ao cliente depois do aceite nasce só com o e-mail. O back
  * de Development/E2E semeia o modelo aprovado no catálogo; o helper o reusa
- * (aprovando-o) e só cria um quando o catálogo não tem nenhum vivo do disparo.
+ * (aprovando-o) e só cria um quando o catálogo não tem nenhum vivo do disparo. O
+ * `orcamento_pronto` também sai vinculado: sem ele, o orçamento por WhatsApp a
+ * quem nunca escreveu é recusado.
  */
 export function whatsappChannel(lot: Lot): Promise<string> {
   return lot.once('whatsappChannel', async () => {
-    await feature(lot, 'feature_whatsapp');
-    await feature(lot, 'feature_conversations');
+    await feature(lot, 'feature_whatsapp', 'feature_conversations');
     const eventConfirmed = ensureTriggerWhatsAppTemplateDirect({
       trigger: 'BudgetAccepted',
       namePrefix: 'evento_confirmado_massa',
@@ -924,7 +928,10 @@ export function whatsappChannel(lot: Lot): Promise<string> {
         'Se algo estiver diferente do combinado, responda esta mensagem.',
       variables: ['nome', 'data', 'horario', 'local'],
     });
-    return seedConnectedWhatsappTenantDirect(lot.company.tenantId, [eventConfirmed.id]).phoneNumberId;
+    return seedConnectedWhatsappTenantDirect(lot.company.tenantId, [
+      eventConfirmed.id,
+      whatsAppTemplateIdByNameDirect('orcamento_pronto'),
+    ]).phoneNumberId;
   });
 }
 

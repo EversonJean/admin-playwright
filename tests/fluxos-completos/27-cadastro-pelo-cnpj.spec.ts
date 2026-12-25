@@ -174,8 +174,8 @@ test.describe('Fluxo completo 27 — Cadastro pelo CNPJ', () => {
     await confirm.click();
     await expect(authPage.getByTestId('find-address-query')).toHaveCount(0);
 
-    // O fake do Places não devolve bairro; quem confirma completa à mão, como
-    // faria com um endereço real sem bairro.
+    // O fake do Places devolve o bairro; se um dia vier vazio, quem confirma
+    // completa à mão, como faria com um endereço real sem bairro.
     const neighborhood = authPage.getByTestId('address-form-neighborhood');
     if (!(await neighborhood.isVisible())) await authPage.getByTestId('address-form-toggle-manual').click();
     if ((await neighborhood.inputValue()) === '') await neighborhood.fill('Centro');

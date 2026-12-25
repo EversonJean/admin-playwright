@@ -13,7 +13,12 @@ import {
   extractTokenFromPublicUrl,
   publicAcceptBody,
 } from './api-event-flow';
-import { enableFeatureFlagDirect, seedCollaboratorPortalUserDirect, seedUserWithRoleDirect } from './db-helper';
+import {
+  createRoleWithoutPermissionsDirect,
+  enableFeatureFlagDirect,
+  seedCollaboratorPortalUserDirect,
+  seedUserWithRoleDirect,
+} from './db-helper';
 import { fakeClicksign } from './fake-providers';
 import { addSessionToContext, loginViaApi } from './api-client';
 import { assertOk, readJson } from './response';
@@ -379,6 +384,28 @@ export async function loginAsRole(
 ): Promise<RoleSession> {
   const user = seedUserWithRoleDirect({ tenantId, role, emailPrefix: role.toLowerCase() });
   return loginAndContext(user.email, user.password);
+}
+
+/** Usuário com tudo o que o Dono pode, menos as permissions dadas (`pricing.viewmargin`, `events.read`…). */
+export async function loginWithoutPermissions(tenantId: string, permissions: string[]): Promise<RoleSession> {
+  const role = createRoleWithoutPermissionsDirect(permissions);
+  const user = seedUserWithRoleDirect({ tenantId, role, emailPrefix: 'restrito' });
+  return loginAndContext(user.email, user.password);
+}
+
+/** Roda `run` com uma página logada com a sessão dada, e fecha a página e a API no fim. */
+export async function withSessionPage(
+  browser: Browser,
+  session: RoleSession,
+  run: (page: Page) => Promise<void>,
+): Promise<void> {
+  const view = await openSessionPage(browser, session.tokens);
+  try {
+    await run(view.page);
+  } finally {
+    await view.context.close();
+    await session.api.dispose();
+  }
 }
 
 /**

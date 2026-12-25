@@ -143,6 +143,8 @@ export async function apiCreateEquipmentType(
     requiresReturnCleaning?: boolean;
     /** Etapa 330 — "Regras de uso" (até 2000), que entram no termo de entrega; omitido = sem regras. */
     usageRules?: string | null;
+    /** Etapa 380 — "Custo por locação (R$)"; omitido = sem custo cadastrado. */
+    costPerRental?: number;
   } = {},
 ): Promise<{ id: string; name: string }> {
   const suffix = uniqueSuffix();
@@ -172,6 +174,7 @@ export async function apiCreateEquipmentType(
       ...(opts.turnaroundHours !== undefined ? { turnaroundHours: opts.turnaroundHours } : {}),
       ...(opts.requiresReturnCleaning ? { requiresReturnCleaning: true } : {}),
       ...(opts.usageRules !== undefined ? { usageRules: opts.usageRules } : {}),
+      ...(opts.costPerRental !== undefined ? { costPerRental: opts.costPerRental } : {}),
     },
   });
   await assertOk(res, 'POST /api/equipment-types');

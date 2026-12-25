@@ -208,6 +208,8 @@ await createFakeServer({
             address_components: [
               { long_name: 'Rua das Festas', short_name: 'R das Festas', types: ['route'] },
               { long_name: '123', short_name: '123', types: ['street_number'] },
+              // Sem bairro o orcamento descarta o endereco (e a coordenada) em silencio.
+              { long_name: 'Centro', short_name: 'Centro', types: ['sublocality_level_1', 'sublocality', 'political'] },
               {
                 long_name: 'Curitiba',
                 short_name: 'Curitiba',

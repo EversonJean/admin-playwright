@@ -215,7 +215,12 @@ export async function apiCreateProduct(
  */
 export async function apiCreateCollaborator(
   api: APIRequestContext,
-  overrides: Partial<ReturnType<typeof fakeCollaborator>> & { address?: Record<string, unknown> } = {},
+  overrides: Partial<ReturnType<typeof fakeCollaborator>> & {
+    address?: Record<string, unknown>;
+    levelId?: string;
+    /** "Valor padrão por evento (R$)": vale no lugar do valor do nível. */
+    defaultPaymentPerEvent?: number;
+  } = {},
 ): Promise<CreatedEntity> {
   const fake = { ...fakeCollaborator(), ...overrides };
   const res = await api.post('/api/collaborators', {
@@ -225,6 +230,8 @@ export async function apiCreateCollaborator(
       email: fake.email,
       phone: fake.phone,
       address: overrides.address ?? fakeAddress(),
+      levelId: overrides.levelId ?? null,
+      defaultPaymentPerEvent: overrides.defaultPaymentPerEvent ?? null,
     },
   });
   await expectOk(res, 'apiCreateCollaborator');
@@ -359,6 +366,29 @@ export async function apiSetCompanyLogo(api: APIRequestContext, image: Buffer, m
     },
   });
   await expectOk(res, 'PUT /api/company (logo)');
+}
+
+/** PUT /api/company trocando só o endereço (a sede). Mesma submissão completa do `apiSetCompanyDocument`. */
+export async function apiSetCompanyAddress(api: APIRequestContext, address: Record<string, unknown>): Promise<void> {
+  const current = await api.get('/api/company');
+  await expectOk(current, 'GET /api/company');
+  const body = (await current.json()) as { data?: Record<string, unknown> } & Record<string, unknown>;
+  const company = (body.data ?? body) as Record<string, unknown>;
+  const res = await api.put('/api/company', {
+    data: {
+      name: company.name,
+      legalName: company.legalName ?? null,
+      document: company.document ?? null,
+      timezone: company.timezone,
+      logoBase64: null,
+      contactEmail: company.contactEmail ?? null,
+      contactPhone: company.contactPhone ?? null,
+      address,
+      billingEmail: company.billingEmail ?? null,
+      businessSegments: null,
+    },
+  });
+  await expectOk(res, 'PUT /api/company (endereço)');
 }
 
 /**
