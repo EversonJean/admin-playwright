@@ -1,6 +1,10 @@
-import { blockedUsers, companyAccounts, invitations } from '../lib/builders';
+import { createApiContext, createBearerApiContext, signupAndConfirm } from '../../helpers/api-client';
+import { apiCompleteOnboarding } from '../../helpers/api-entities';
+import { enableFeatureFlagDirect, seedUserWithRoleDirect, setTenantSubdomainDirect } from '../../helpers/db-helper';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
+import { blockedUsers, companyAccounts, draftBudgets, invitations, noteBudgets, sentBudgets } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { seedUserWithRoleDirect } from '../../helpers/db-helper';
+import { LOT_PASSWORD, Lot } from '../lib/lot';
 import {
   noteAccounts,
   noteActivities,
@@ -13,8 +17,52 @@ import {
   notePortalUsers,
   noteRoleUsers,
 } from '../lib/notes';
+import { randomCompanyName, randomPeople } from '../lib/random';
 
 const ROLES = ['Administrador', 'Gestor', 'Financeiro'];
+
+/** Plano que o signup dá; reaplicado pelo painel depois do add-on por SQL (armadilha do `feature` em `seeds/CLAUDE.md`). */
+const SIGNUP_PLAN_CODE = 'plan_professional';
+
+/**
+ * Etapa 529 (fluxo 1.10) — outra empresa, com o endereço já gravado por SQL
+ * (a tela grava uma vez só, e o fluxo precisa de empresas que já passaram por
+ * ela) ou, com `address` nulo, ainda sem endereço (cada cenário que grava gasta
+ * uma empresa de partida); se pedido, com o add-on de Leads. Onboarding
+ * concluído, para o dono entrar direto nas telas.
+ */
+async function companyWithAddress(lot: Lot, index: number, address: string | null, withLeads: boolean): Promise<void> {
+  const [owner] = randomPeople(lot.rng, lot.id, 1, `endereco${index}`);
+  const name = randomCompanyName(lot.rng, `${lot.id}-e${index}`);
+  const anon = await createApiContext();
+  let signup;
+  try {
+    signup = await signupAndConfirm(anon, { companyName: name, adminName: owner!.name, adminEmail: owner!.email, adminPassword: LOT_PASSWORD });
+  } finally {
+    await anon.dispose();
+  }
+  const api = await createBearerApiContext(signup.accessToken);
+  try {
+    await apiCompleteOnboarding(api);
+  } finally {
+    await api.dispose();
+  }
+  if (address === null) {
+    lot.addLogin({ role: `Dono de OUTRA empresa sem endereço: ${name}`, url: `${lot.frontUrl}/auth/login`, email: owner!.email, password: LOT_PASSWORD, note: 'ainda sem endereço' });
+    lot.note(`Empresa sem endereço: ${name}`, `Login do dono: ${owner!.email} · Senha: ${LOT_PASSWORD} · use uma por cenário que grava o endereço`);
+    return;
+  }
+  const slug = setTenantSubdomainDirect(signup.tenantId, address);
+  if (withLeads) {
+    enableFeatureFlagDirect(signup.tenantId, 'feature_leads');
+    await apiChangeTenantPlanBySuperAdmin(signup.tenantId, SIGNUP_PLAN_CODE);
+  }
+  lot.addLogin({ role: `Dono de OUTRA empresa: ${name}`, url: `${lot.frontUrl}/auth/login`, email: owner!.email, password: LOT_PASSWORD, note: `endereço "${slug}" já gravado` });
+  lot.note(
+    `Empresa com endereço ${withLeads ? 'e com' : 'e sem'} o add-on de Leads: ${name}`,
+    `Endereço: ${slug} · Login do dono: ${owner!.email} · Senha: ${LOT_PASSWORD} · digite "${slug}" na empresa do lote para ver a recusa de endereço em uso`,
+  );
+}
 
 export const onboardingSeeds: FlowSeed[] = [
   {
@@ -116,6 +164,32 @@ export const onboardingSeeds: FlowSeed[] = [
         lot.note(`Gestor bloqueado ${i + 1}`, `Login: ${u.email} · Senha: ${u.password}`, { for: [['CE-03'], ['CE-05'], ['CF-03']][i] }),
       );
       await noteOtherCompany(lot, undefined, { for: ['CE-06'] });
+    },
+  },
+  {
+    flow: '1.10',
+    summary: 'A empresa do lote e 2 outras empresas sem endereço (uma para cada cenário que grava), a do lote com os usuários Administrador, Gestor (sem permissão de editar as configurações) e Financeiro, e 2 empresas com o endereço já gravado, uma com o add-on de Leads e outra sem, com o login de cada dono.',
+    run: async (lot) => {
+      noteCompany(lot);
+      lot.note('Empresa do lote sem endereço', 'Configurações → Empresa mostra a seção "Endereço da empresa" com o campo e a sugestão do nome');
+      await noteRoleUsers(lot);
+      await companyWithAddress(lot, 3, null, false);
+      await companyWithAddress(lot, 4, null, false);
+      await companyWithAddress(lot, 1, `festas-${lot.id}`, true);
+      await companyWithAddress(lot, 2, `recreacao-${lot.id}`, false);
+    },
+  },
+  {
+    flow: '1.11',
+    summary: 'A empresa do lote com 3 orçamentos enviados ANTES de ela ter endereço (o link de cada um no endereço padrão) e 3 orçamentos em rascunho para enviar na tela; depois o endereço da empresa do lote é gravado, e uma outra empresa com endereço e o login do dono, para abrir nela o link da empresa do lote.',
+    run: async (lot) => {
+      noteCompany(lot);
+      // Etapa 531 — enviados antes do endereço: o link continua no endereço padrão (CF-04).
+      noteBudgets(lot, 'enviado antes do endereço', await sentBudgets(lot, 30));
+      noteBudgets(lot, 'rascunho, para enviar na tela', await draftBudgets(lot, 60));
+      const slug = setTenantSubdomainDirect(lot.company.tenantId, `links-${lot.id}`);
+      lot.note('Endereço da empresa do lote', `${slug} · gravado depois dos 3 orçamentos enviados; os links novos saem nele`);
+      await companyWithAddress(lot, 5, `outra-${lot.id}`, false);
     },
   },
 ];
