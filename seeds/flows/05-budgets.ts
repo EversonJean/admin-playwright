@@ -2,7 +2,9 @@ import {
   acceptedBudgetsWithNews,
   acceptedEvents,
   acceptedEventsAt,
+  activities,
   clients,
+  collaborators,
   communityEvents,
   draftBudgets,
   Named,
@@ -14,10 +16,175 @@ import {
   whatsappChannel,
 } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { noteActivities, noteClients, noteLeads, noteNamed, notePackages } from '../lib/notes';
-import { ACTIVITY_NAMES, brDate, dayPlus, PACKAGE_NAMES, VENUES } from '../lib/random';
-import { apiCreateActivity, apiCreatePackage } from '../../helpers/api-entities';
-import { apiCreateBudget } from '../../helpers/api-event-flow';
+import { Lot } from '../lib/lot';
+import { createClientRequest } from './06-events';
+import { noteActivities, noteClients, noteCollaborators, noteLeads, noteNamed, notePackages, noteRoleUsers } from '../lib/notes';
+import { ACTIVITY_NAMES, brDate, dayPlus, PACKAGE_NAMES, randomPeople, VENUES } from '../lib/random';
+import { apiCreateActivity, apiCreateClient, apiCreateEventCategory, apiCreatePackage } from '../../helpers/api-entities';
+import { apiCreateBudget, apiSendBudget } from '../../helpers/api-event-flow';
+import { assertOk, readJson } from '../../helpers/response';
+import { setupAcceptedEvent } from '../../helpers/setup-flows';
+
+interface RequestType {
+  id: string;
+  name: string;
+  options: string[];
+  multipleOptions: boolean;
+  defaultStrength: string;
+  defaultVisibleToTeam: boolean;
+}
+
+/** Liga um tipo de pedido a uma atividade ou a categorias; o resto do tipo segue como está. */
+async function linkRequestType(
+  lot: Lot,
+  type: RequestType,
+  links: { relatedActivityId?: string; suggestedEventCategoryIds?: string[] },
+): Promise<void> {
+  const { name, options, multipleOptions, defaultStrength, defaultVisibleToTeam } = type;
+  await assertOk(
+    await lot.api.put(`/api/client-request-types/${type.id}`, {
+      data: {
+        name,
+        options,
+        multipleOptions,
+        defaultStrength,
+        defaultVisibleToTeam,
+        relatedActivityId: null,
+        suggestedEventCategoryIds: [],
+        ...links,
+      },
+    }),
+    `ligar o tipo "${name}"`,
+  );
+}
+
+/**
+ * Etapa 540 (fluxo 5.13): seis orçamentos, nenhum com a "Pintura facial", que
+ * fica ligada ao tipo de pedido de mesmo nome. Os pedidos entram antes do envio:
+ * depois dele o orçamento não os aceita. Cada cenário usa o seu orçamento.
+ */
+async function clientRequestBudgets(lot: Lot): Promise<void> {
+  const [cs, acts, team] = [await clients(lot), await activities(lot), await collaborators(lot)];
+  // A "Pintura facial" pode ter saído no sorteio das atividades do lote.
+  const painting = acts.find((a) => a.name === 'Pintura facial')
+    ?? await apiCreateActivity(lot.api, { name: 'Pintura facial', price: 40, description: 'Pintura facial para festas infantis' });
+  const contracted = acts.find((a) => a.name !== 'Pintura facial')!;
+
+  const typesRes = await lot.api.get('/api/client-request-types');
+  await assertOk(typesRes, 'GET tipos de pedido (massa 5.13)');
+  const types = await readJson<RequestType[]>(typesRes);
+  await linkRequestType(lot, types.find((t) => t.name === 'Pintura facial')!, { relatedActivityId: painting.id });
+  const otherRes = await lot.api.post('/api/client-request-types', {
+    data: { category: 'Other', name: 'Anotação do gestor', options: [], multipleOptions: false, defaultStrength: 'Mandatory', defaultVisibleToTeam: false },
+  });
+  await assertOk(otherRes, 'criar o tipo "Anotação do gestor"');
+  const typeId = new Map([...types.map((t) => [t.name, t.id] as const), ['Anotação do gestor', (await readJson<{ id: string }>(otherRes)).id] as const]);
+
+  const request = (typeName: string, content: { selectedOptions?: string[]; description?: string; targetCollaboratorId?: string; strength?: string; visibleToTeam?: boolean }) => ({
+    id: null,
+    typeId: typeId.get(typeName)!,
+    selectedOptions: [],
+    description: null,
+    targetCollaboratorId: null,
+    targetSkillId: null,
+    targetGameId: null,
+    strength: 'Mandatory',
+    visibleToTeam: false,
+    ...content,
+  });
+  const color = request('Cor da roupa da equipe', { selectedOptions: ['Azul'], strength: 'Preference', visibleToTeam: true });
+  const slots: Array<{ state: string; requests: ReturnType<typeof request>[]; send?: boolean; hold?: boolean; community?: boolean }> = [
+    { state: 'rascunho, sem pedido', requests: [] },
+    {
+      state: 'enviado, com cinco pedidos: "Idioma da festa" (Inglês) e "Pintura facial" (Sem glitter), obrigatórios e com "A equipe vê"; "Gênero da equipe" (Só mulheres); "Cor da roupa da equipe" (Azul), só preferência; e "Anotação do gestor", sem "A equipe vê"',
+      send: true,
+      requests: [
+        request('Idioma da festa', { selectedOptions: ['Inglês'], visibleToTeam: true }),
+        request('Pintura facial', { selectedOptions: ['Sem glitter'], visibleToTeam: true }),
+        request('Gênero da equipe', { selectedOptions: ['Só mulheres'] }),
+        color,
+        request('Anotação do gestor', { description: 'Cliente antigo, confirmar o som com antecedência' }),
+      ],
+    },
+    {
+      state: `enviado, com o pedido "Recreador que o cliente não quer" (${team[0]!.name}) e a agenda de ${team[0]!.name} reservada por 72 horas`,
+      send: true,
+      hold: true,
+      requests: [request('Recreador que o cliente não quer', { targetCollaboratorId: team[0]!.id })],
+    },
+    { state: 'enviado, com o pedido "Cor da roupa da equipe" (Azul)', send: true, requests: [color] },
+    { state: `rascunho, com o pedido "Recreador pedido" (${team[1]!.name})`, requests: [request('Recreador pedido', { targetCollaboratorId: team[1]!.id })] },
+    { state: 'rascunho de ação comunitária, com o pedido "Cor da roupa da equipe" (Azul)', community: true, requests: [color] },
+  ];
+  const venues = lot.rng.take(VENUES, slots.length);
+  for (const [i, slot] of slots.entries()) {
+    const client = cs[i % cs.length]!;
+    const eventDate = dayPlus(30 + i * 7);
+    const budget = await apiCreateBudget(lot.api, {
+      clientId: client.id,
+      activityIds: [contracted.id],
+      eventDate,
+      childrenCount: 20,
+      eventLocation: venues[i]!,
+      ...(slot.community ? { chargeMode: 'Community' as const } : {}),
+    });
+    if (slot.requests.length > 0) {
+      await assertOk(
+        await lot.api.put(`/api/budgets/${budget.id}/client-requests`, { data: { items: slot.requests } }),
+        `pedidos do orçamento ${i + 1}`,
+      );
+    }
+    if (slot.hold) {
+      await assertOk(
+        await lot.api.post(`/api/budgets/${budget.id}/holds`, { data: { collaboratorIds: [team[0]!.id] } }),
+        'reservar a agenda do recreador vetado',
+      );
+    }
+    const link = slot.send ? ` · link do cliente: ${(await apiSendBudget(lot.api, budget.id)).publicUrl}` : '';
+    lot.note(
+      `Orçamento ${i + 1} (${slot.state})`,
+      `Cliente ${client.name} · festa em ${brDate(eventDate)} · ${venues[i]!} · atividade ${contracted.name}, sem Pintura facial${link}`,
+    );
+  }
+}
+
+/**
+ * Etapa 541 (fluxo 5.13): o que o orçamento novo sugere. Os dois clientes são só
+ * daqui, porque os do lote ganham festa quando os orçamentos são fechados; e a
+ * categoria que o CE-10 tenta excluir não é a que o CF-07 usa.
+ */
+async function clientRequestSuggestions(lot: Lot): Promise<void> {
+  const [returning, newcomer] = randomPeople(lot.rng, lot.id, 2, 'pedidos');
+  const create = (p: { name: string; email: string; phone: string; cpf: string }) =>
+    apiCreateClient(lot.api, { name: p.name, email: p.email, phone: p.phone, document: p.cpf });
+  const returningId = (await create(returning!)).id;
+  await create(newcomer!);
+
+  const typesRes = await lot.api.get('/api/client-request-types');
+  await assertOk(typesRes, 'GET tipos de pedido (sugestões da massa 5.13)');
+  const types = await readJson<RequestType[]>(typesRes);
+  const colorType = types.find((t) => t.name === 'Cor da roupa da equipe')!;
+  const [activity] = await activities(lot);
+  const parties: string[] = [];
+  for (const [days, color] of [[20, 'Branca'], [40, 'Azul']] as const) {
+    const eventDate = lot.freeDay(dayPlus(days));
+    const { eventId } = await setupAcceptedEvent(lot.api, {
+      clientId: returningId,
+      activityIds: [activity!.id],
+      budget: { eventDate, childrenCount: 20, eventLocation: lot.rng.pick(VENUES) },
+    });
+    await createClientRequest(lot, eventId, colorType.id, { selectedOptions: [color], visibleToTeam: true });
+    parties.push(`${brDate(eventDate)}, com o pedido "Cor da roupa da equipe" (${color})`);
+  }
+  lot.note(`Cliente que volta: ${returning!.name}`, `2 festas marcadas: ${parties.join('; ')}`);
+  lot.note(`Cliente sem festa: ${newcomer!.name}`, 'já cadastrado, sem orçamento nem festa');
+
+  const names = [`Aniversário ${lot.id}`, `Formatura ${lot.id}`];
+  const ids: string[] = [];
+  for (const name of names) ids.push((await apiCreateEventCategory(lot.api, { group: 'Festa', name })).id);
+  await linkRequestType(lot, types.find((t) => t.name === 'Personagem')!, { suggestedEventCategoryIds: ids });
+  names.forEach((name, i) => lot.note(`Categoria ${i + 1}: ${name}`, 'sem orçamento nem festa; o tipo de pedido "Personagem" é sugerido nela'));
+}
 
 export const budgetSeeds: FlowSeed[] = [
   {
@@ -164,6 +331,16 @@ export const budgetSeeds: FlowSeed[] = [
       }
       noteNamed(lot, 'Pacote', pkgs, (_, i) => `ativo, só com a atividade ${i + 1}`);
       noteBudgets(lot, 'rascunho', budgets);
+    },
+  },
+  {
+    flow: '5.13',
+    summary: '6 orçamentos sem a atividade "Pintura facial", que está ligada ao tipo de pedido de mesmo nome: 1 em rascunho sem pedido; 1 enviado com cinco pedidos, dos quais só dois vão ao cliente; 1 enviado com um recreador que o cliente não quer e a agenda dele reservada por 72 horas; 1 enviado e 1 em rascunho com um pedido cada; e 1 rascunho de ação comunitária com um pedido; mais o link do cliente de cada enviado, 3 colaboradores e um usuário de cada perfil. Para as sugestões do orçamento novo: um cliente que volta, com 2 festas marcadas e o pedido "Cor da roupa da equipe" nas duas (Branca na primeira, Azul na última); um cliente sem festa; e 2 categorias de evento ligadas ao tipo de pedido "Personagem".',
+    run: async (lot) => {
+      await clientRequestBudgets(lot);
+      await clientRequestSuggestions(lot);
+      await noteCollaborators(lot);
+      await noteRoleUsers(lot);
     },
   },
 ];

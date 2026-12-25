@@ -5,16 +5,32 @@ import {
   apiStartEvent,
 } from '../../helpers/api-event-flow';
 import { execSql } from '../../helpers/db-helper';
+import { apiEnableCollaboratorAssistant } from '../../helpers/event-history';
+import { apiReviewEventInfo } from '../../helpers/event-info-review';
+import { apiPatchFormData, apiTriggerDailyJob, tenantDayPlus } from '../../helpers/rain-plan';
 import { assertOk, readJson } from '../../helpers/response';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
-import { acceptedEvents, checklistEvents, clients, collaborators, noteEvents, rainParties, staffEvents } from '../lib/builders';
+import { receiveInbound, toE164Br } from '../../helpers/whatsapp-flow';
+import {
+  acceptedEvents,
+  acceptedEventsAt,
+  checklistEvents,
+  clients,
+  collaborators,
+  noteEvents,
+  rainParties,
+  SeededEvent,
+  staffEvents,
+  superAdminLogin,
+  whatsappChannel,
+} from '../lib/builders';
 import { CHECKOUT_MANDATORY_ITEM, PORTAL_CHECKOUT_RULE_TITLE, todayCheckoutParties } from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 import { noteCollaborators, notePortalUsers, noteRoleUsers, noteSkills } from '../lib/notes';
 import { brDate, dayPlus, VENUES } from '../lib/random';
 import { games, noteGames, repertoireSlot } from './02-catalog';
-import { repertoireParties } from './06-events';
+import { createClientRequest, portalSession, repertoireParties } from './06-events';
 import { dayOfWeekName } from './09-contracts';
 
 /**
@@ -212,6 +228,162 @@ async function repertoireOnTheDay(lot: Lot): Promise<void> {
   }
 }
 
+/**
+ * Etapa 535 (fluxo 13.13): a Festa 1 com o líder confirmado e o apoio só
+ * convidado, a cor da roupa, o recreador que o cliente não quer e um pedido que
+ * a equipe não vê; a Festa 2 com os dois confirmados, que já conferiram; a Festa
+ * 3 é hoje, com 7 pedidos que a equipe vê, e o apoio recusou.
+ */
+async function clientRequestParties(lot: Lot): Promise<void> {
+  const [leader, helper, third] = await collaborators(lot);
+  // As duas primeiras próximas: o assistente do WhatsApp só alcança 14 dias à frente.
+  const events = await acceptedEventsAt(lot, [
+    { date: dayPlus(6) },
+    { date: dayPlus(9) },
+    // Depois das festas de hoje do 6.29, que usa o mesmo lider: os dois cabem no mesmo lote.
+    { date: tenantDayPlus(0), startTime: '18:00', endTime: '21:00', fixedDate: true },
+  ]);
+  const [invited, reviewed, today] = events as [SeededEvent, SeededEvent, SeededEvent];
+
+  const typesRes = await lot.api.get('/api/client-request-types');
+  await assertOk(typesRes, 'GET tipos de pedido (massa 13.13)');
+  const types = await readJson<{ id: string; name: string }[]>(typesRes);
+  const add = (eventId: string, typeName: string, content: Parameters<typeof createClientRequest>[3]) =>
+    createClientRequest(lot, eventId, types.find((t) => t.name === typeName)!.id, content);
+
+  for (const e of [invited, reviewed]) {
+    await add(e.id, 'Cor da roupa da equipe', { selectedOptions: ['Azul'], strength: 'Mandatory', visibleToTeam: true });
+  }
+  await add(invited.id, 'Recreador que o cliente não quer', { targetCollaboratorId: third!.id });
+  await add(invited.id, 'Fotos das crianças', { selectedOptions: ['Não fotografar'] });
+  const todayRequests: Array<[string, { selectedOptions?: string[]; description?: string; strength?: string }]> = [
+    ['Brincadeira pedida', { description: 'Caça ao tesouro com pistas espalhadas pelo salão e pelo jardim da casa' }],
+    ['Cor da roupa da equipe', { selectedOptions: ['Azul'], strength: 'Mandatory' }],
+    ['Fantasia da equipe', { description: 'Capa de super-herói' }],
+    ['Personagem', { description: 'Palhaço' }],
+    ['Idioma da festa', { selectedOptions: ['Bilíngue'], strength: 'Mandatory' }],
+    ['Fotos das crianças', { selectedOptions: ['Não fotografar'], strength: 'Mandatory' }],
+    ['Doces e comida', { selectedOptions: ['Não oferecer doces'] }],
+  ];
+  for (const [typeName, content] of todayRequests) {
+    await add(today.id, typeName, { ...content, visibleToTeam: true });
+  }
+
+  for (const e of events) {
+    await apiAssignCollaborator(lot.api, e.id, leader!.id, { isLeader: true, overrideReason: 'Massa de teste' });
+    await apiConfirmCollaborator(lot.api, e.id, leader!.id);
+    await apiAssignCollaborator(lot.api, e.id, helper!.id, { overrideReason: 'Massa de teste' });
+  }
+  await apiConfirmCollaborator(lot.api, reviewed.id, helper!.id);
+  await assertOk(
+    await lot.api.post(`/api/events/${today.id}/collaborators/${helper!.id}/decline`, {
+      data: { reason: 'Não vou conseguir ir (massa de teste)' },
+    }),
+    'recusar a escala do apoio na Festa 3',
+  );
+
+  // A conferência guarda os pedidos do momento: só depois de todos registrados.
+  for (const person of [leader!, helper!]) {
+    const portal = await portalSession(lot, person.id);
+    try {
+      await apiReviewEventInfo(portal, reviewed.id);
+    } finally {
+      await portal.dispose();
+    }
+  }
+
+  const states = [
+    `"Cor da roupa da equipe: Azul", o cliente não quer ${third!.name}, e "Fotos das crianças" só para o gestor · líder ${leader!.name}, confirmado · ${helper!.name} convidado, sem responder`,
+    `"Cor da roupa da equipe: Azul" · líder ${leader!.name} e ${helper!.name} confirmados, os dois já conferiram a festa`,
+    `hoje, com 7 pedidos que a equipe vê · líder ${leader!.name}, confirmado · ${helper!.name} recusou`,
+  ];
+  noteEvents(lot, 'pedidos do cliente no Portal', events, (_, i) => states[i]!);
+}
+
+/**
+ * Etapa 543 (fluxo 13.14): quatro festas de AMANHÃ e o ciclo diário já rodado. O
+ * colaborador 1 está confirmado na Festa 1 (só pedido) e na 2 (só saúde), e
+ * escreveu para a empresa hoje: a janela de 24 h aberta leva o aviso também ao
+ * WhatsApp. O 2 está só convidado na Festa 1. O 3 está confirmado na Festa 3 (só
+ * pedido de Equipe) e na 4 (7 pedidos, um marcado como não atendido), sem
+ * conversa: recebe só o sino.
+ */
+async function eveReminderParties(lot: Lot): Promise<void> {
+  const [first, second, third] = await collaborators(lot);
+  await notePortalUsers(lot);
+  const morning = { date: tenantDayPlus(1), startTime: '08:00', endTime: '10:00', fixedDate: true };
+  const evening = { ...morning, startTime: '19:00', endTime: '21:00' };
+  const events = await acceptedEventsAt(lot, [morning, evening, morning, evening]);
+  const [color, health, teamOnly, many] = events as [SeededEvent, SeededEvent, SeededEvent, SeededEvent];
+
+  const typesRes = await lot.api.get('/api/client-request-types');
+  await assertOk(typesRes, 'GET tipos de pedido (massa 13.14)');
+  const types = await readJson<{ id: string; name: string }[]>(typesRes);
+  const add = (eventId: string, typeName: string, content: Parameters<typeof createClientRequest>[3]) =>
+    createClientRequest(lot, eventId, types.find((t) => t.name === typeName)!.id, content);
+
+  await add(color.id, 'Cor da roupa da equipe', { selectedOptions: ['Azul'], visibleToTeam: true });
+  await apiPatchFormData(lot.api, health.id, {
+    safetyItems: [{ kind: 'Allergy', description: 'amendoim', childName: 'Ana' }],
+  });
+  await add(teamOnly.id, 'Recreador que o cliente não quer', { targetCollaboratorId: second!.id });
+  await add(many.id, 'Brincadeira pedida', { description: 'Caça ao tesouro com pistas espalhadas pelo salão e pelo jardim da casa', visibleToTeam: true });
+  await add(many.id, 'Cor da roupa da equipe', { selectedOptions: ['Azul'], visibleToTeam: true });
+  await add(many.id, 'Fantasia da equipe', { description: 'Capa de super-herói', visibleToTeam: true });
+  await add(many.id, 'Personagem', { description: 'Palhaço', visibleToTeam: true });
+  await add(many.id, 'Idioma da festa', { selectedOptions: ['Bilíngue'], visibleToTeam: true });
+  await add(many.id, 'Fotos das crianças', { selectedOptions: ['Não fotografar'], visibleToTeam: true });
+  await add(many.id, 'Doces e comida', { selectedOptions: ['Não oferecer doces'], visibleToTeam: true });
+
+  const requestsRes = await lot.api.get(`/api/events/${many.id}/client-requests`);
+  await assertOk(requestsRes, 'GET pedidos da Festa 4 (massa 13.14)');
+  const { items } = await readJson<{ items: { id: string; typeName: string }[] }>(requestsRes);
+  const costume = items.find((r) => r.typeName === 'Fantasia da equipe')!;
+  await assertOk(
+    await lot.api.post(`/api/events/${many.id}/client-requests/${costume.id}/outcome`, {
+      data: { outcome: 'NotMet', reason: 'a capa não chegou' },
+    }),
+    'marcar a fantasia como não atendida na Festa 4',
+  );
+
+  // Por último: com o canal ligado antes, cada aceite acima mandaria mensagem ao cliente.
+  const phoneNumberId = await whatsappChannel(lot);
+  // Sem o WhatsApp de mentira (só a stack do e2e o traz), a carga segue e o aviso sai só no sino.
+  const windowOpen = await receiveInbound(phoneNumberId, toE164Br(first!.phone), 'Oi, sou da equipe').then(
+    () => true,
+    () => false,
+  );
+
+  // Confirma só agora: o ciclo automático que caísse no meio da carga avisaria antes do WhatsApp.
+  // A justificativa cobre a mesma pessoa em festas de outros fluxos do lote no mesmo dia.
+  const staff = [
+    { event: color, person: first!, confirmed: true },
+    { event: color, person: second!, confirmed: false },
+    { event: health, person: first!, confirmed: true },
+    { event: teamOnly, person: third!, confirmed: true },
+    { event: many, person: third!, confirmed: true },
+  ];
+  for (const s of staff) {
+    await apiAssignCollaborator(lot.api, s.event.id, s.person.id, { overrideReason: 'Massa de teste' });
+    if (s.confirmed) await apiConfirmCollaborator(lot.api, s.event.id, s.person.id);
+  }
+  await apiTriggerDailyJob(lot.api);
+
+  const states = [
+    `amanhã, 08:00 · "Cor da roupa da equipe: Azul" · ${first!.name} confirmado · ${second!.name} convidado, sem responder`,
+    `amanhã, 19:00 · sem pedido, com "Alergia: amendoim (Ana)" · ${first!.name} confirmado`,
+    `amanhã, 08:00 · só o pedido de Equipe "Recreador que o cliente não quer" (${second!.name}) · ${third!.name} confirmado`,
+    `amanhã, 19:00 · 7 pedidos que a equipe vê, com "Fantasia da equipe" marcada como não atendida · ${third!.name} confirmado`,
+  ];
+  noteEvents(lot, 'lembrete da véspera', events, (_, i) => states[i]!);
+  lot.note(
+    'WhatsApp da empresa',
+    windowOpen
+      ? `número de teste ${phoneNumberId} · ${first!.name} escreveu para a empresa hoje (o aviso sai também no WhatsApp) · ${third!.name} não escreveu (só o sino)`
+      : `número de teste ${phoneNumberId} · WhatsApp de mentira fora do ar: ninguém escreveu para a empresa, e o aviso saiu só no sino`,
+  );
+}
+
 export const portalSeeds: FlowSeed[] = [
   {
     flow: '13',
@@ -274,6 +446,28 @@ export const portalSeeds: FlowSeed[] = [
       await noteGames(lot);
       await notePortalUsers(lot);
       await noteRoleUsers(lot);
+    },
+  },
+  {
+    flow: '13.13',
+    summary: '3 festas aceitas com pedidos do cliente: a primeira nos próximos dias, com a cor da roupa da equipe, o recreador que o cliente não quer e um pedido que a equipe não vê, o líder confirmado e o apoio convidado, sem responder; a segunda também próxima, com a cor da roupa, líder e apoio confirmados e a festa já conferida pelos dois; a terceira hoje, com 7 pedidos que a equipe vê, o líder confirmado e o apoio que recusou; o acesso ao Portal de cada colaborador e o assistente do WhatsApp ligado (número de teste).',
+    run: async (lot) => {
+      await clientRequestParties(lot);
+      await noteCollaborators(lot);
+      await notePortalUsers(lot);
+      // Por último: com o canal ligado antes, cada aceite acima mandaria mensagem ao cliente.
+      const phoneNumberId = await whatsappChannel(lot);
+      await apiEnableCollaboratorAssistant(lot.api);
+      lot.note('WhatsApp da empresa', `número de teste ${phoneNumberId}, com o assistente do colaborador ligado, sem pedir vínculo do telefone`);
+    },
+  },
+  {
+    flow: '13.14',
+    summary: '4 festas de amanhã e o ciclo diário de avisos já rodado: a primeira (08:00) com a cor da roupa da equipe, o Colaborador 1 confirmado e o 2 só convidado; a segunda (19:00) só com uma alergia e o Colaborador 1 confirmado; a terceira (08:00) só com um pedido de Equipe e a quarta (19:00) com 7 pedidos que a equipe vê, um deles marcado como não atendido, as duas com o Colaborador 3 confirmado; o acesso ao Portal de cada colaborador, o do Super Admin e o WhatsApp da empresa conectado (número de teste), em que só o Colaborador 1 escreveu hoje.',
+    run: async (lot) => {
+      await eveReminderParties(lot);
+      await noteCollaborators(lot);
+      superAdminLogin(lot);
     },
   },
 ];

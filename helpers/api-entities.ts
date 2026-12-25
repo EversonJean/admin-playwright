@@ -211,11 +211,15 @@ export async function apiCreateProduct(
 /**
  * POST /api/collaborators. `address` troca o endereço padrão (sem
  * coordenada) — por exemplo, por um com `latitude`/`longitude` para o
- * deslocamento medido pelo fake do Google.
+ * deslocamento medido pelo fake do Google. `gender` só vai no corpo quando dado
+ * (sem ele o back grava `NotInformed`).
  */
 export async function apiCreateCollaborator(
   api: APIRequestContext,
-  overrides: Partial<ReturnType<typeof fakeCollaborator>> & { address?: Record<string, unknown> } = {},
+  overrides: Partial<ReturnType<typeof fakeCollaborator>> & {
+    address?: Record<string, unknown>;
+    gender?: 'NotInformed' | 'Female' | 'Male';
+  } = {},
 ): Promise<CreatedEntity> {
   const fake = { ...fakeCollaborator(), ...overrides };
   const res = await api.post('/api/collaborators', {
@@ -225,6 +229,7 @@ export async function apiCreateCollaborator(
       email: fake.email,
       phone: fake.phone,
       address: overrides.address ?? fakeAddress(),
+      ...(overrides.gender ? { gender: overrides.gender } : {}),
     },
   });
   await expectOk(res, 'apiCreateCollaborator');

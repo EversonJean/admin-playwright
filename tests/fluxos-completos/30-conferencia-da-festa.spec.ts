@@ -24,7 +24,7 @@ import { openSessionPage, setupAcceptedEvent } from '../../helpers/setup-flows';
  * Diagrama: — (o plano é a fonte: PLANO-ESTOQUE-DO-RECREADOR §5, ER-C;
  * §5.1 regras 2, 4, 5 e 6; §5.2 itens 1, 2 e 4; decisão 20)
  *
- * E5: o recreador confirmado confere a festa ("Conferi tudo" só com as sete
+ * E5: o recreador confirmado confere a festa ("Conferi tudo" só com as nove
  * caixas marcadas) e a aba Equipe mostra a hora da conferência; o gestor muda o
  * horário; a aba Equipe mostra "desatualizada: horário" e o Portal pede nova
  * conferência com o horário destacado; o ciclo diário de avisos manda "a festa
@@ -35,7 +35,7 @@ import { openSessionPage, setupAcceptedEvent } from '../../helpers/setup-flows';
 const REMINDER_DAYS = 7;
 
 test.describe('Fluxo 30 — Conferência da festa pela equipe', () => {
-  test('@flow E5: the confirmed collaborator reviews the party with all seven boxes and the Team tab shows the time; the manager changes the schedule; the Team tab says "desatualizada: horário" and the Portal asks again with the schedule highlighted; the daily cycle sends "mudou: horário" by bell and WhatsApp; the collaborator reviews again and the readiness requirement is met', async ({
+  test('@flow E5: the confirmed collaborator reviews the party with all nine boxes and the Team tab shows the time; the manager changes the schedule; the Team tab says "desatualizada: horário" and the Portal asks again with the schedule highlighted; the daily cycle sends "mudou: horário" by bell and WhatsApp; the collaborator reviews again and the readiness requirement is met', async ({
     authApi,
     authPage,
     browser,
@@ -69,11 +69,11 @@ test.describe('Fluxo 30 — Conferência da festa pela equipe', () => {
       await expect(card).toHaveAttribute('data-status', 'NotReviewed');
       const submit = view.page.getByTestId('portal-event-detail-info-review-submit');
 
-      // "Conferi tudo" só habilita com as sete caixas marcadas.
+      // "Conferi tudo" só habilita com as nove caixas marcadas.
       for (const section of EVENT_INFO_SECTIONS.slice(0, -1)) await infoReviewCheckbox(view.page, section).check();
-      await expect(submit, 'seis de sete caixas').toBeDisabled();
-      await infoReviewCheckbox(view.page, 'DayContact').check();
-      await expect(submit, 'as sete caixas').toBeEnabled();
+      await expect(submit, 'oito de nove caixas').toBeDisabled();
+      await infoReviewCheckbox(view.page, EVENT_INFO_SECTIONS.at(-1)!).check();
+      await expect(submit, 'as nove caixas').toBeEnabled();
       await submit.click();
       await expect(card).toHaveAttribute('data-status', 'Current', { timeout: 20_000 });
       await expect(view.page.getByTestId('portal-event-detail-info-review-current')).toContainText('Você conferiu em');

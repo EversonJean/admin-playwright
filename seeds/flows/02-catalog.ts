@@ -568,4 +568,23 @@ export const catalogSeeds: FlowSeed[] = [
       await noteRoleUsers(lot);
     },
   },
+  {
+    flow: '2.19',
+    summary: 'A empresa do lote com os 12 tipos de pedido do sistema, todos ativos e sem alteração; 3 fichas de tipo novo para digitar (nome, categoria e opções); 3 atividades ativas e 3 categorias de evento para ligar a um tipo; um usuário de cada perfil.',
+    run: async (lot) => {
+      // Etapa 532 — os 12 tipos nascem com a empresa: a carga só os anota.
+      const res = await lot.api.get('/api/client-request-types');
+      await assertOk(res, 'GET tipos de pedido (massa 2.19)');
+      const types = await readJson<{ name: string; options: string[] }[]>(res);
+      types.forEach((t, i) => lot.note(`Tipo do sistema ${i + 1}: ${t.name}`, t.options.length > 0 ? `ativo · ${t.options.join(' · ')}` : 'ativo · sem opções'));
+      lot.note('Ficha 1 para digitar (tipo novo)', 'Categoria: Outro · Nome: Música · Opções: Infantil, Pop');
+      lot.note('Ficha 2 para digitar (tipo novo)', 'Categoria: Conduta · Nome: Volume do som · Opções: Baixo, Normal');
+      lot.note('Ficha 3 para digitar (tipo novo)', 'Categoria: Vestimenta · Nome: Acessório da equipe · sem opções');
+      // Etapa 540 — a "Atividade relacionada" do tipo (CF-05, CE-10).
+      await noteActivities(lot);
+      // Etapa 541 — "Sugerir nas categorias" (CF-06, CE-11).
+      noteNamed(lot, 'Categoria de evento', await eventCategories(lot), () => 'ativa, sem tipo de pedido ligado');
+      await noteRoleUsers(lot);
+    },
+  },
 ];

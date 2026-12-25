@@ -1,5 +1,6 @@
 import { FlowSeed } from '../lib/flow';
-import { noteCollaborators, notePeopleSheets, notePortalUsers, noteSkills } from '../lib/notes';
+import { collaborators } from '../lib/builders';
+import { noteCollaborators, notePeopleSheets, notePortalUsers, noteRoleUsers, noteSkills } from '../lib/notes';
 import { randomCpf, randomMobile } from '../lib/random';
 
 export const teamSeeds: FlowSeed[] = [
@@ -35,6 +36,17 @@ export const teamSeeds: FlowSeed[] = [
     run: async (lot) => {
       await noteSkills(lot);
       await noteCollaborators(lot);
+    },
+  },
+  {
+    flow: '3.5',
+    summary: '3 colaboradores ativos com o gênero "Não informado", cada um com o endereço do cadastro anotado e acesso ao Portal, 3 fichas de colaborador novo para digitar e um usuário de cada perfil (Administrador, Gestor, Financeiro).',
+    run: async (lot) => {
+      await noteCollaborators(lot);
+      (await collaborators(lot)).forEach((c, i) => lot.note(`Endereço do cadastro do colaborador ${i + 1}`, `${lot.frontUrl}/app/collaborators/${c.id}`));
+      notePeopleSheets(lot, 'colaborador novo', 'novo.genero');
+      await notePortalUsers(lot);
+      await noteRoleUsers(lot);
     },
   },
 ];

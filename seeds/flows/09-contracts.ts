@@ -1,13 +1,34 @@
-import { apiCreatePaymentPlan, apiGetPaymentPlan, apiGetPaymentSummary, apiRegisterPayment } from '../../helpers/api-event-flow';
+import { apiCreateEventCategory, apiSetSettingParameter } from '../../helpers/api-entities';
+import {
+  apiCreateBudget,
+  apiCreatePaymentPlan,
+  apiGetPaymentPlan,
+  apiGetPaymentSummary,
+  apiRegisterPayment,
+  apiSendBudget,
+} from '../../helpers/api-event-flow';
 import { disableFeatureFlagDirect, execSql, setEventLocationDirect } from '../../helpers/db-helper';
-import { assertOk, readJson } from '../../helpers/response';
+import { assertOk, readJson, unwrapList } from '../../helpers/response';
 import { apiCreateActiveContractTemplate, loginAsRole, setupAcceptedEvent, setupDraftContract } from '../../helpers/setup-flows';
-import { acceptedEvents, clauses, contractTemplates, draftContracts, feature, noteEvents, packages, roleUsers } from '../lib/builders';
+import {
+  acceptedEvents,
+  activities,
+  clauses,
+  clients,
+  collaborators,
+  contractTemplates,
+  draftContracts,
+  feature,
+  noteEvents,
+  packages,
+  roleUsers,
+} from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { Lot, openLot } from '../lib/lot';
 import { noteCollaborators, noteNamed, notePartners } from '../lib/notes';
-import { brDate, dayPlus } from '../lib/random';
+import { brDate, dayPlus, VENUES } from '../lib/random';
+import { createClientRequest } from './06-events';
 
 async function noteDraftContracts(lot: Lot): Promise<void> {
   (await draftContracts(lot)).forEach((c, i) =>
@@ -629,6 +650,143 @@ async function noteSignedEventChanges(lot: Lot): Promise<void> {
   );
 }
 
+/** Modelo ativo, padrão de uma categoria só da massa 9.15, cuja única cláusula usa `{pedidos.obrigatorios}`. */
+async function requestsTemplate(lot: Lot): Promise<{ templateName: string; categoryId: string; categoryName: string }> {
+  const post = async <T>(url: string, data: unknown, label: string): Promise<T> => {
+    const res = await lot.api.post(url, { data });
+    await assertOk(res, `${label} (massa 9.15)`);
+    return readJson<T>(res);
+  };
+  const bodyPlain = 'Pedidos combinados com o cliente: {pedidos.obrigatorios}. Fim dos pedidos.';
+  const body = { bodyHtml: `<p>${bodyPlain}</p>`, bodyPlain };
+  const clause = await post<{ id: string }>(
+    '/api/clauses',
+    // `applicableTo` é flags e o DTO recebe o número (1 = pessoa física)
+    { title: `Pedidos combinados ${lot.id}`, category: 'Geral', applicableTo: 1, isRequired: false, suggestedOrder: 1, ...body },
+    'criar cláusula',
+  );
+  const version = await post<{ id?: string; versionId?: string }>(`/api/clauses/${clause.id}/versions`, body, 'emitir versão');
+  await assertOk(
+    await lot.api.post(`/api/clauses/${clause.id}/versions/${version.id ?? version.versionId}/activate`),
+    'ativar versão da cláusula (massa 9.15)',
+  );
+
+  const layouts = await lot.api.get('/api/contract-layouts');
+  await assertOk(layouts, 'listar layouts de contrato (massa 9.15)');
+  const [layout] = await unwrapList<{ key: string }>(layouts);
+  const templateName = `Contrato com pedidos ${lot.id}`;
+  const template = await post<{ id: string }>(
+    '/api/contract-templates',
+    { name: templateName, description: 'Modelo da massa de teste', type: 'ClientIndividual', layoutKey: layout!.key, header: 'Contrato de prestação de serviços', footer: lot.company.name, showLogo: true },
+    'criar modelo',
+  );
+  const categoryName = `Festa com contrato ${lot.id}`;
+  const categoryId = (await apiCreateEventCategory(lot.api, { group: 'Festa', name: categoryName })).id;
+  const url = `/api/contract-templates/${template.id}`;
+  await assertOk(await lot.api.put(`${url}/clauses`, { data: { clauses: [{ clauseId: clause.id, order: 1 }] } }), 'vincular cláusula (massa 9.15)');
+  await assertOk(await lot.api.post(`${url}/activate`), 'ativar modelo (massa 9.15)');
+  await assertOk(await lot.api.put(`${url}/default-categories`, { data: { categoryIds: [categoryId] } }), 'categoria do modelo (massa 9.15)');
+  return { templateName, categoryId, categoryName };
+}
+
+/**
+ * Etapa 542 (fluxo 9.15) - pedidos obrigatórios no contrato. Os pedidos entram
+ * antes do envio (depois dele o orçamento não os aceita), e cada cenário usa o
+ * seu orçamento: o aceite do CF-02 consome só o Orçamento 1. O tipo renomeado
+ * no CE-04 ("Cor da roupa da equipe") não está em nenhum outro.
+ */
+async function noteRequestsInContract(lot: Lot): Promise<void> {
+  const [cs, [activity], team] = [await clients(lot), await activities(lot), await collaborators(lot)];
+  const { templateName, categoryId, categoryName } = await requestsTemplate(lot);
+  await apiSetSettingParameter(lot.api, 'CONTRACT_AT_ACCEPTANCE', 'true');
+  lot.note(`Modelo de contrato: ${templateName}`, `ativo, padrão da categoria "${categoryName}", com a cláusula que usa {pedidos.obrigatorios}; contrato no aceite ligado`);
+
+  const otherName = 'Observação do gestor';
+  await assertOk(
+    await lot.api.post('/api/client-request-types', {
+      data: { category: 'Other', name: otherName, options: [], multipleOptions: false, defaultStrength: 'Mandatory', defaultVisibleToTeam: false },
+    }),
+    `criar o tipo "${otherName}"`,
+  );
+  const typesRes = await lot.api.get('/api/client-request-types');
+  await assertOk(typesRes, 'GET tipos de pedido (massa 9.15)');
+  const types = await readJson<Array<{ id: string; name: string }>>(typesRes);
+  const typeId = (name: string) => types.find((t) => t.name === name)!.id;
+  const request = (
+    typeName: string,
+    content: { selectedOptions?: string[]; description?: string; targetCollaboratorId?: string; strength?: string; visibleToTeam?: boolean },
+  ) => ({
+    id: null,
+    typeId: typeId(typeName),
+    selectedOptions: [],
+    description: null,
+    targetCollaboratorId: null,
+    targetSkillId: null,
+    targetGameId: null,
+    strength: 'Mandatory',
+    visibleToTeam: true,
+    ...content,
+  });
+
+  const veto = 'Recreador que o cliente não quer';
+  const slots = [
+    {
+      state: '"Idioma da festa" (Inglês) e "Pintura facial" (Sem glitter), obrigatórios e com "A equipe vê"',
+      requests: [
+        request('Idioma da festa', { selectedOptions: ['Inglês'] }),
+        request('Pintura facial', { selectedOptions: ['Sem glitter'], description: 'Só no rosto' }),
+      ],
+    },
+    {
+      state: `"${veto}" (${team[0]!.name}), obrigatório`,
+      requests: [request(veto, { targetCollaboratorId: team[0]!.id, visibleToTeam: false })],
+    },
+    {
+      state: '"Fotos das crianças" (Não fotografar), só preferência',
+      requests: [request('Fotos das crianças', { selectedOptions: ['Não fotografar'], strength: 'Preference' })],
+    },
+    {
+      state: `"${otherName}" (Confirmar o som com antecedência), obrigatório, sem "A equipe vê"`,
+      requests: [request(otherName, { description: 'Confirmar o som com antecedência', visibleToTeam: false })],
+    },
+    ...[1, 2].map(() => ({
+      state: '"Cor da roupa da equipe" (Azul), obrigatório e com "A equipe vê"',
+      requests: [request('Cor da roupa da equipe', { selectedOptions: ['Azul'] })],
+    })),
+  ];
+  const venues = lot.rng.take(VENUES, slots.length);
+  for (const [i, slot] of slots.entries()) {
+    const client = cs[i % cs.length]!;
+    const eventDate = dayPlus(30 + i * 7);
+    const budget = await apiCreateBudget(lot.api, {
+      clientId: client.id,
+      activityIds: [activity!.id],
+      eventCategoryId: categoryId,
+      eventDate,
+      childrenCount: 20,
+      eventLocation: venues[i]!,
+    });
+    await assertOk(
+      await lot.api.put(`/api/budgets/${budget.id}/client-requests`, { data: { items: slot.requests } }),
+      `pedidos do orçamento ${i + 1} (massa 9.15)`,
+    );
+    const { publicUrl } = await apiSendBudget(lot.api, budget.id);
+    lot.note(
+      `Orçamento ${i + 1} (enviado, com ${slot.state})`,
+      `Cliente ${client.name} · CPF ${client.cpf} · festa em ${brDate(eventDate)} · ${venues[i]!} · link do cliente: ${publicUrl}`,
+    );
+  }
+
+  const eventDate = lot.freeDay(dayPlus(80));
+  const { eventId } = await setupAcceptedEvent(lot.api, {
+    clientId: cs[0]!.id,
+    activityIds: [activity!.id],
+    budget: { eventDate, childrenCount: 20, eventLocation: lot.rng.pick(VENUES) },
+  });
+  await createClientRequest(lot, eventId, typeId('Idioma da festa'), { selectedOptions: ['Inglês'], strength: 'Mandatory', visibleToTeam: true });
+  lot.note('Festa sem contrato', `Cliente ${cs[0]!.name} · festa em ${brDate(eventDate)} · pedido "Idioma da festa" (Inglês), obrigatório e com "A equipe vê"`);
+}
+
 export const contractSeeds: FlowSeed[] = [
   {
     flow: '9.1',
@@ -736,5 +894,10 @@ export const contractSeeds: FlowSeed[] = [
       await noteAddendumSignatures(lot);
       await roleUsers(lot);
     },
+  },
+  {
+    flow: '9.15',
+    summary: '1 modelo de contrato ativo cuja cláusula lista os pedidos obrigatórios do cliente, padrão de uma categoria de evento, com o contrato no aceite ligado; 6 orçamentos enviados dessa categoria, com o link do cliente: 1 com dois pedidos obrigatórios que a equipe vê, 1 com um recreador que o cliente não quer, 1 com um pedido só de preferência, 1 com um pedido obrigatório que só o gestor vê e 2 com a cor da roupa da equipe, para mudar enquanto o cliente lê; e 1 festa aceita sem contrato, com um pedido obrigatório.',
+    run: noteRequestsInContract,
   },
 ];

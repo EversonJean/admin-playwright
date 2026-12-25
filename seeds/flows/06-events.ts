@@ -2,19 +2,23 @@ import { APIRequestContext } from '@playwright/test';
 
 import { createApiContext, createBearerApiContext, loginViaApi } from '../../helpers/api-client';
 import { apiCreateEventCategory, apiCreateProduct, apiSetAiFeature } from '../../helpers/api-entities';
-import { apiAssignCollaborator } from '../../helpers/api-event-flow';
+import { apiAssignCollaborator, apiConfirmCollaborator, apiStartEvent } from '../../helpers/api-event-flow';
 import { completeEventInThePastDirect } from '../../helpers/db-helper';
-import { apiPutRainPlan, apiSetOpenAirVenue, apiSetShelteredVenue, apiTriggerDailyJob } from '../../helpers/rain-plan';
-import { assertOk } from '../../helpers/response';
+import { apiCancelEvent, apiEnableCollaboratorAssistant } from '../../helpers/event-history';
+import { apiReviewEventInfo } from '../../helpers/event-info-review';
+import { apiPatchFormData, apiPutRainPlan, apiSetOpenAirVenue, apiSetShelteredVenue, apiTriggerDailyJob, tenantDayPlus } from '../../helpers/rain-plan';
+import { assertOk, readJson } from '../../helpers/response';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
 import {
   acceptedEvents,
+  acceptedEventsAt,
   activities,
   CATEGORY_TASKS,
   checklistEvents,
   clients,
   collaborators,
   communityEvents,
+  draftBudgets,
   draftContracts,
   eventCategories,
   feature,
@@ -34,6 +38,7 @@ import {
   staffEvents,
   taskCategory,
   taskEvents,
+  whatsappChannel,
 } from '../lib/builders';
 import {
   aiCheckoutParties,
@@ -48,7 +53,7 @@ import {
 } from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
-import { noteCollaborators, noteNamed, notePortalUsers, noteRoleUsers } from '../lib/notes';
+import { noteCollaborators, noteNamed, notePortalUsers, noteRoleUsers, noteSkills } from '../lib/notes';
 import { brDate, dayPlus, VENUES } from '../lib/random';
 import { games, noteGames, repertoireSlot, SeededGame } from './02-catalog';
 
@@ -146,7 +151,7 @@ export async function repertoireParties(
 }
 
 /** Etapa 301 — uma sessão da API logada como o colaborador do Portal (usuário do lote). */
-async function portalSession(lot: Lot, collaboratorId: string): Promise<APIRequestContext> {
+export async function portalSession(lot: Lot, collaboratorId: string): Promise<APIRequestContext> {
   const user = (await portalUsers(lot)).find((u) => u.collaboratorId === collaboratorId);
   if (!user) throw new Error(`Sem acesso ao Portal para o colaborador ${collaboratorId}.`);
   const anon = await createApiContext();
@@ -327,8 +332,204 @@ async function checkoutReviewParties(lot: Lot): Promise<SeededEvent[]> {
   return parties;
 }
 
+/**
+ * Etapa 534 (fluxo 6.27): a Festa 1 sem formulário preenchido; a Festa 2 com um
+ * cuidado, já conferida pelo líder, e o apoio que recusou; a Festa 3 com os 10
+ * cuidados do teto; a Festa 4 com o bloco do repertório e só um cuidado, sem
+ * nada em "Restrições". As duas primeiras e a última com o líder confirmado.
+ */
+async function safetyItemParties(lot: Lot): Promise<void> {
+  const slot = await repertoireSlot(lot);
+  const [leader, helper] = await collaborators(lot);
+  // Festa 1 próxima: o assistente do WhatsApp só alcança 14 dias à frente.
+  const events = await acceptedEventsAt(
+    lot,
+    [6, 177, 184, 191].map((days, i) => ({ date: dayPlus(days), ...(i === 3 ? { activity: slot } : {}) })),
+  );
+  const [empty, reviewed, full, withSlot] = events as [SeededEvent, SeededEvent, SeededEvent, SeededEvent];
+
+  for (const e of [empty, reviewed, withSlot]) {
+    await apiAssignCollaborator(lot.api, e.id, leader!.id, { isLeader: true });
+    await apiConfirmCollaborator(lot.api, e.id, leader!.id);
+  }
+  await apiAssignCollaborator(lot.api, reviewed.id, helper!.id);
+  await assertOk(
+    await lot.api.post(`/api/events/${reviewed.id}/collaborators/${helper!.id}/decline`, {
+      data: { reason: 'Não vou conseguir ir (massa de teste)' },
+    }),
+    'recusar a escala do apoio na Festa 2',
+  );
+
+  await apiPatchFormData(lot.api, reviewed.id, {
+    safetyItems: [{ kind: 'Allergy', description: 'amendoim', childName: 'Ana' }],
+  });
+  await apiPatchFormData(lot.api, full.id, {
+    safetyItems: Array.from({ length: 10 }, (_, i) => ({ kind: 'Allergy', description: `alimento ${i + 1}`, childName: null })),
+  });
+  await apiPatchFormData(lot.api, withSlot.id, {
+    safetyItems: [{ kind: 'Allergy', description: 'leite', childName: 'Bia' }],
+  });
+
+  const portal = await portalSession(lot, leader!.id);
+  try {
+    await apiReviewEventInfo(portal, reviewed.id);
+  } finally {
+    await portal.dispose();
+  }
+
+  const [link] = await formLinks(lot, [empty]);
+  const states = [
+    `sem cuidado registrado · líder ${leader!.name}, confirmado · link do formulário: ${link}`,
+    `"Alergia: amendoim (Ana)" · líder ${leader!.name}, confirmado, já conferiu a festa · ${helper!.name} recusou`,
+    '10 cuidados registrados (o máximo)',
+    `bloco ${slot.name} · "Alergia: leite (Bia)", sem nada em "Restrições" · líder ${leader!.name}, confirmado`,
+  ];
+  noteEvents(lot, 'saúde e segurança', events, (_, i) => states[i]!);
+}
+
 /** `DayOfWeek` do back pelo `getUTCDay()` (0 = domingo), para a recorrência da série. */
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+export async function createClientRequest(
+  lot: Lot,
+  eventId: string,
+  typeId: string,
+  content: { selectedOptions?: string[]; description?: string; targetCollaboratorId?: string; strength?: string; visibleToTeam?: boolean },
+): Promise<void> {
+  const res = await lot.api.post(`/api/events/${eventId}/client-requests`, {
+    data: { typeId, selectedOptions: [], strength: 'Preference', visibleToTeam: false, ...content },
+  });
+  await assertOk(res, 'registrar pedido do cliente');
+}
+
+/** A festa com o teto de 30 pedidos; os tipos da carga ficam desligados, fora da lista do diálogo. */
+async function fillClientRequests(lot: Lot, eventId: string): Promise<void> {
+  for (let i = 1; i <= 30; i++) {
+    const res = await lot.api.post('/api/client-request-types', {
+      data: {
+        category: 'Other',
+        name: `Combinado ${i}`,
+        options: [],
+        multipleOptions: false,
+        defaultStrength: 'Preference',
+        defaultVisibleToTeam: false,
+      },
+    });
+    await assertOk(res, 'criar tipo de pedido');
+    const { id } = await readJson<{ id: string }>(res);
+    await createClientRequest(lot, eventId, id, { description: `Combinado número ${i} com o cliente` });
+    await assertOk(await lot.api.post(`/api/client-request-types/${id}/deactivate`), 'desligar tipo de pedido');
+  }
+}
+
+/** A situação que o GESTOR registra à mão num pedido, achado pelo nome do tipo. */
+export async function markNotMetByManager(lot: Lot, eventId: string, typeName: string, reason: string): Promise<void> {
+  const res = await lot.api.get(`/api/events/${eventId}/client-requests`);
+  await assertOk(res, 'ler os pedidos da festa');
+  const { items } = await readJson<{ items: { id: string; typeName: string }[] }>(res);
+  const request = items.find((r) => r.typeName === typeName)!;
+  await assertOk(
+    await lot.api.post(`/api/events/${eventId}/client-requests/${request.id}/outcome`, { data: { outcome: 'NotMet', reason } }),
+    'marcar o pedido como não atendido',
+  );
+}
+
+/**
+ * Etapa 544 (fluxo 6.29): três festas de hoje em andamento (a 1 com o líder e um
+ * colega confirmados, a 3 para cancelar durante o teste, a 4 com o líder ainda
+ * sem confirmar), a 2 agendada e a 5 encerrada ontem, na lista de pesquisas a enviar.
+ */
+async function notMetRequestParties(lot: Lot): Promise<void> {
+  const today = { date: tenantDayPlus(0), fixedDate: true };
+  const events = await acceptedEventsAt(lot, [
+    { ...today, startTime: '08:00', endTime: '10:00' },
+    { date: dayPlus(6) },
+    { ...today, startTime: '11:00', endTime: '13:00' },
+    { ...today, startTime: '14:00', endTime: '16:00' },
+    { date: dayPlus(9) },
+  ]);
+  const [running, scheduled, toCancel, pendingLeader, completed] = events.map((e) => e.id) as [string, string, string, string, string];
+  const [leader, colleague, vetoed] = await collaborators(lot);
+  const types = await readJson<{ id: string; name: string }[]>(await lot.api.get('/api/client-request-types'));
+  const add = (eventId: string, name: string, content: Parameters<typeof createClientRequest>[3]) =>
+    createClientRequest(lot, eventId, types.find((t) => t.name === name)!.id, content);
+
+  for (const eventId of [running, scheduled, toCancel, pendingLeader, completed]) {
+    await add(eventId, 'Cor da roupa da equipe', { selectedOptions: ['Azul'], strength: 'Mandatory', visibleToTeam: true });
+  }
+  await add(running, 'Fantasia da equipe', { description: 'Capa de super-herói', strength: 'Mandatory', visibleToTeam: true });
+  await add(running, 'Fotos das crianças', { selectedOptions: ['Não fotografar'], visibleToTeam: true });
+  await add(running, 'Recreador que o cliente não quer', { targetCollaboratorId: vetoed!.id });
+  await add(completed, 'Fotos das crianças', { selectedOptions: ['Não fotografar'], visibleToTeam: true });
+  await markNotMetByManager(lot, running, 'Fantasia da equipe', 'a capa não chegou');
+  await markNotMetByManager(lot, completed, 'Cor da roupa da equipe', 'as camisetas azuis não chegaram');
+
+  for (const eventId of [running, scheduled, toCancel, pendingLeader]) {
+    await apiAssignCollaborator(lot.api, eventId, leader!.id, { isLeader: true, overrideReason: 'Massa de teste' });
+    if (eventId !== pendingLeader) await apiConfirmCollaborator(lot.api, eventId, leader!.id);
+  }
+  await apiAssignCollaborator(lot.api, running, colleague!.id, { overrideReason: 'Massa de teste' });
+  await apiConfirmCollaborator(lot.api, running, colleague!.id);
+  for (const eventId of [running, toCancel, pendingLeader]) await apiStartEvent(lot.api, eventId);
+  completeEventInThePastDirect(completed, 20);
+
+  const states = [
+    `em andamento, hoje das 08:00 às 10:00 · líder ${leader!.name} e colega ${colleague!.name} confirmados · "Fantasia da equipe" já marcada pelo gestor; "Cor da roupa da equipe" (obrigatório) e "Fotos das crianças" em aberto; ${vetoed!.name} é o recreador que o cliente não quer`,
+    `agendada · líder ${leader!.name} confirmado · "Cor da roupa da equipe" (obrigatório) em aberto`,
+    `em andamento, hoje das 11:00 às 13:00 · líder ${leader!.name} confirmado · para cancelar durante o teste`,
+    `em andamento, hoje das 14:00 às 16:00 · líder ${leader!.name} escalado, ainda sem confirmar`,
+    'encerrada ontem, com pesquisa a enviar · "Cor da roupa da equipe" marcada como não atendida pelo gestor',
+  ];
+  noteEvents(lot, 'pedido não atendido', events, (_, i) => states[i]!);
+}
+
+/**
+ * Etapa 539 (fluxo 6.28): a Festa 1 com o bloco e o repertório vazio; a Festa 2
+ * com as 30 principais do teto; a Festa 3 sem bloco; a Festa 4 com o bloco e a
+ * terceira brincadeira do banco já como principal, sem cadeado. O líder está
+ * confirmado nas quatro; os pedidos são de quem testa.
+ */
+async function requestedGameParties(lot: Lot): Promise<void> {
+  const [slot, bank] = [await repertoireSlot(lot), await games(lot)];
+  const [leader] = await collaborators(lot);
+  const events = await acceptedEventsAt(
+    lot,
+    [8, 12, 16, 20].map((days, i) => ({ date: dayPlus(days), ...(i === 2 ? {} : { activity: slot }) })),
+  );
+  const [, full, , withGame] = events as [SeededEvent, SeededEvent, SeededEvent, SeededEvent];
+
+  for (const e of events) {
+    await apiAssignCollaborator(lot.api, e.id, leader!.id, { isLeader: true });
+    await apiConfirmCollaborator(lot.api, e.id, leader!.id);
+  }
+
+  const addMain = async (eventId: string, game: { gameId: string } | { title: string; durationMinutes: number }): Promise<void> => {
+    const res = await lot.api.post(`/api/events/${eventId}/repertoire/items`, {
+      data: {
+        gameId: null,
+        title: null,
+        notes: null,
+        durationMinutes: null,
+        slotActivityId: slot.id,
+        role: 'Main',
+        indoorSuitability: null,
+        materials: 'gameId' in game ? null : [],
+        ...game,
+      },
+    });
+    await assertOk(res, 'incluir brincadeira principal (massa 6.28)');
+  };
+  for (let i = 1; i <= 30; i++) await addMain(full.id, { title: `Brincadeira da lista ${i}`, durationMinutes: 5 });
+  await addMain(withGame.id, { gameId: bank[2]!.id });
+
+  const states = [
+    `bloco ${slot.name}, repertório vazio`,
+    `bloco ${slot.name}, com 30 brincadeiras principais (o máximo)`,
+    'sem bloco de repertório',
+    `bloco ${slot.name}, com ${bank[2]!.name} como principal, sem cadeado`,
+  ];
+  noteEvents(lot, 'brincadeira pedida', events, (_, i) => `${states[i]!} · líder ${leader!.name}, confirmado`);
+}
 
 export const eventSeeds: FlowSeed[] = [
   {
@@ -362,11 +563,13 @@ export const eventSeeds: FlowSeed[] = [
   },
   {
     flow: '6.5',
-    summary: '3 festas aceitas, cada uma com o link público do formulário pós-aceite ainda não preenchido.',
+    summary: '3 festas aceitas, cada uma com o link público do formulário pós-aceite ainda não preenchido, e 3 orçamentos em rascunho de clientes com telefone, para fechar e gerar o link na janela que se abre.',
     run: async (lot) => {
       const events = await acceptedEvents(lot);
       const links = await formLinks(lot, events);
       noteEvents(lot, 'aceita', events, (_, i) => `link do formulário: ${links[i]}`);
+      // A janela do link só abre logo depois de "Fechar orçamento" (CF-02).
+      noteBudgets(lot, 'rascunho', await draftBudgets(lot, 60));
     },
   },
   {
@@ -421,7 +624,7 @@ export const eventSeeds: FlowSeed[] = [
   },
   {
     flow: '6.13',
-    summary: '3 contratos em rascunho, cada um numa festa aceita própria (o histórico dela já mostra "Contrato … criado"), com modelo e cláusula ativos e o add-on de assinatura digital ligado, 3 festas aceitas sem contrato e sem link do formulário, e 3 orçamentos enviados com link público, para enviar, formalizar, recolher, cancelar e arquivar contrato e aditivo, gerar o link do formulário e aceitar com outro endereço.',
+    summary: '3 contratos em rascunho, cada um numa festa aceita própria (o histórico dela já mostra "Contrato … criado"), com modelo e cláusula ativos e o add-on de assinatura digital ligado, 3 festas aceitas sem contrato, e 3 orçamentos enviados com link público, para enviar, formalizar, recolher, cancelar e arquivar contrato e aditivo, fechar o orçamento e gerar o link do formulário, e aceitar com outro endereço.',
     run: async (lot) => {
       // Etapa 315 — contrato e aditivo vivem na festa: o rascunho já grava a
       // primeira linha; a formalização (para o aditivo) fica com quem testa,
@@ -429,7 +632,7 @@ export const eventSeeds: FlowSeed[] = [
       (await draftContracts(lot)).forEach((c, i) =>
         lot.note(`Contrato ${i + 1} (rascunho)`, `abra pela aba Contrato da festa · identificador da festa: ${c.eventId}`),
       );
-      noteEvents(lot, 'aceita, sem contrato e sem link do formulário', await acceptedEvents(lot, 60));
+      noteEvents(lot, 'aceita, sem contrato', await acceptedEvents(lot, 60));
       noteBudgets(lot, 'enviado', await sentBudgets(lot, 90));
     },
   },
@@ -600,6 +803,80 @@ export const eventSeeds: FlowSeed[] = [
       await repertoireSuggestions(lot);
       await noteGames(lot);
       await notePortalUsers(lot);
+    },
+  },
+  {
+    flow: '6.26',
+    summary: '6 festas aceitas: 2 agendadas sem pedido, 1 agendada com líder escalado e dois pedidos (a cor da roupa e o recreador que o cliente não quer), 1 concluída e 1 cancelada com os mesmos dois pedidos e 1 agendada com 30 pedidos; 3 colaboradores, 3 habilidades, 3 brincadeiras do banco, 3 eventos abertos ao público e um usuário de cada perfil. Os 30 tipos "Combinado" da festa cheia ficam desligados no catálogo.',
+    run: async (lot) => {
+      // Etapa 533 — os pedidos entram antes de concluir e de cancelar: depois a festa não os aceita.
+      const [first, second, withRequests] = await acceptedEvents(lot, 110);
+      const [completed, canceled, full] = await acceptedEvents(lot, 140);
+      const team = await collaborators(lot);
+      const types = await readJson<{ id: string; name: string }[]>(await lot.api.get('/api/client-request-types'));
+      const typeId = (name: string) => types.find((t) => t.name === name)!.id;
+      for (const e of [withRequests!, completed!, canceled!]) {
+        await createClientRequest(lot, e.id, typeId('Cor da roupa da equipe'), { selectedOptions: ['Azul'] });
+        await createClientRequest(lot, e.id, typeId('Recreador que o cliente não quer'), { targetCollaboratorId: team[2]!.id });
+      }
+      const [staff] = await staffEvents(lot, [withRequests!]);
+      completeEventInThePastDirect(completed!.id, 20);
+      await apiCancelEvent(lot.api, canceled!.id, 'Cliente desistiu (massa 6.26)');
+      await fillClientRequests(lot, full!.id);
+
+      const states = [
+        'agendada, sem pedido',
+        'agendada, sem pedido',
+        `agendada, com dois pedidos · ${staff}`,
+        'concluída ontem, com dois pedidos',
+        'cancelada, com dois pedidos',
+        'agendada, com 30 pedidos',
+      ];
+      noteEvents(lot, 'pedidos do cliente', [first!, second!, withRequests!, completed!, canceled!, full!], (_, i) => states[i]!);
+      await noteCollaborators(lot);
+      await noteSkills(lot);
+      await noteGames(lot);
+      (await publicEvents(lot)).forEach((e, i) => lot.note(`Evento público ${i + 1}: ${e.title}`, brDate(e.eventDate)));
+      await noteRoleUsers(lot);
+    },
+  },
+  {
+    flow: '6.27',
+    summary: '4 festas aceitas: 1 sem cuidado registrado, com o link do formulário; 1 com "Alergia: amendoim (Ana)", já conferida pelo líder e recusada pelo apoio; 1 com 10 cuidados; e 1 com o bloco "Brincadeiras dirigidas" e só um cuidado, sem nada em "Restrições"; o líder confirmado na primeira, na segunda e na quarta; mais 3 orçamentos enviados com o link do cliente, o acesso ao Portal de cada colaborador, um usuário de cada perfil e o assistente do WhatsApp ligado (número de teste).',
+    run: async (lot) => {
+      await safetyItemParties(lot);
+      noteBudgets(lot, 'enviado', await sentBudgets(lot, 210));
+      await noteCollaborators(lot);
+      await notePortalUsers(lot);
+      await noteRoleUsers(lot);
+      // Por último: com o canal ligado antes, cada aceite acima mandaria mensagem ao cliente.
+      const phoneNumberId = await whatsappChannel(lot);
+      await apiEnableCollaboratorAssistant(lot.api);
+      lot.note('WhatsApp da empresa', `número de teste ${phoneNumberId}, com o assistente do colaborador ligado, sem pedir vínculo do telefone`);
+    },
+  },
+  {
+    flow: '6.28',
+    summary: '4 festas aceitas nas próximas semanas, com o mesmo líder confirmado e nenhum pedido do cliente: a primeira com o bloco "Brincadeiras dirigidas" e o repertório vazio; a segunda com o bloco e 30 brincadeiras principais; a terceira sem bloco; a quarta com o bloco e a terceira brincadeira do banco como principal, sem cadeado; mais as 3 brincadeiras ativas do banco e o acesso ao Portal de cada colaborador.',
+    run: async (lot) => {
+      await requestedGameParties(lot);
+      await noteGames(lot);
+      await notePortalUsers(lot);
+    },
+  },
+  {
+    flow: '6.29',
+    summary: '5 festas com o pedido obrigatório "Cor da roupa da equipe: Azul": 3 de hoje em andamento (uma com o líder e um colega confirmados, um pedido já marcado pelo gestor e um em aberto a mais; uma para cancelar durante o teste; uma com o líder ainda sem confirmar), 1 agendada com o líder confirmado e 1 encerrada ontem, com um pedido não atendido e a pesquisa a enviar; o add-on de IA com "Voz do cliente" ligado, o acesso ao Portal de cada colaborador e um usuário de cada perfil.',
+    run: async (lot) => {
+      await notMetRequestParties(lot);
+      await feature(lot, 'feature_ai');
+      await lot.once('voiceOfClientCard', async () => {
+        await apiSetAiFeature(lot.api, 'ai_voice_of_client', true);
+        return true;
+      });
+      await noteCollaborators(lot);
+      await notePortalUsers(lot);
+      await noteRoleUsers(lot);
     },
   },
 ];
