@@ -164,10 +164,11 @@ export async function setupPaidEvent(
 export async function setupDraftContract(
   api: APIRequestContext,
   tenantId: string,
+  templateName?: string,
 ): Promise<{ contractId: string; eventId: string; templateId: string; clienteId: string }> {
   enableFeatureFlagDirect(tenantId, 'feature_digital_signature');
   const { eventId, clienteId } = await setupAcceptedEvent(api);
-  const templateId = await apiCreateActiveContractTemplate(api);
+  const templateId = await apiCreateActiveContractTemplate(api, { name: templateName });
 
   // Contract
   const contractRes = await api.post('/api/contracts', {
@@ -181,11 +182,12 @@ export async function setupDraftContract(
 /**
  * Modelo de contrato ATIVO com uma cláusula ativa (layout do catálogo). O
  * corpo da cláusula pode levar variáveis do catálogo (`{locacao.itens}`,
- * Etapa 325). Devolve o id do modelo.
+ * Etapa 325). `name`: o nome do modelo na tela (a massa passa um legível, com
+ * o id do lote); sem ele, "Template E2E <hora>". Devolve o id do modelo.
  */
 export async function apiCreateActiveContractTemplate(
   api: APIRequestContext,
-  clause: { bodyHtml?: string; bodyPlain?: string } = {},
+  clause: { bodyHtml?: string; bodyPlain?: string; name?: string } = {},
 ): Promise<string> {
   const bodyHtml = clause.bodyHtml ?? '<p>Clausula de teste.</p>';
   const bodyPlain = clause.bodyPlain ?? 'Clausula de teste.';
@@ -209,7 +211,7 @@ export async function apiCreateActiveContractTemplate(
   // Template
   const tplRes = await api.post('/api/contract-templates', {
     data: {
-      name: `Template E2E ${Date.now()}`,
+      name: clause.name ?? `Template E2E ${Date.now()}`,
       description: 'Template setupFormalizedContract',
       type: 'ClientIndividual',
       layoutKey,
@@ -275,13 +277,14 @@ export async function apiCreateActiveContractTemplate(
 export async function setupFormalizedContract(
   api: APIRequestContext,
   tenantId: string,
+  templateName?: string,
 ): Promise<{
   contractId: string;
   eventId: string;
   templateId: string;
   envelope: { providerDocumentKey: string; providerSignerKey?: string };
 }> {
-  const { contractId, eventId, templateId } = await setupDraftContract(api, tenantId);
+  const { contractId, eventId, templateId } = await setupDraftContract(api, tenantId, templateName);
   const contract = { id: contractId };
 
   // Envia pra assinatura digital

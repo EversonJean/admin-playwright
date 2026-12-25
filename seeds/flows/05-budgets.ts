@@ -1,117 +1,280 @@
 import {
   acceptedBudgetsWithNews,
-  acceptedEvents,
   acceptedEventsAt,
+  activities,
+  budgetsIn,
+  budgetWithOpenChangeRequests,
+  cancelledBudget,
   clients,
   communityEvents,
+  companyAccounts,
   draftBudgets,
+  extraCompanyApi,
+  inboundConversations,
   Named,
   noteBudgets,
+  noteBudgetStates,
   noteEvents,
+  otherCompanyWithData,
   RECORDS_PER_FLOW,
+  SeededAccount,
   SeededBudget,
   sentBudgets,
   whatsappChannel,
 } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { noteActivities, noteClients, noteLeads, noteNamed, notePackages } from '../lib/notes';
-import { ACTIVITY_NAMES, brDate, dayPlus, PACKAGE_NAMES, VENUES } from '../lib/random';
-import { apiCreateActivity, apiCreatePackage } from '../../helpers/api-entities';
-import { apiCreateBudget } from '../../helpers/api-event-flow';
+import { frontLink, Lot } from '../lib/lot';
+import { noteAccounts, noteActivities, noteClients, noteLeads, noteNamed, noteOtherCompany, notePackages, noteRoleUsers } from '../lib/notes';
+import { ACTIVITY_NAMES, brDate, dayPlus, PACKAGE_NAMES, randomCpf, randomMobile, randomPeople, VENUES } from '../lib/random';
+import { apiCreateActivity, apiCreateClient, apiCreatePackage } from '../../helpers/api-entities';
+import { apiCreateBudget, apiSendBudget } from '../../helpers/api-event-flow';
+import { enableFeatureFlagDirect } from '../../helpers/db-helper';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
+import { assertOk, readJson } from '../../helpers/response';
+
+/** Uma festa aceita num dia livre do lote, para o cenário que pede um orçamento "Aceito". */
+async function acceptedBudget(lot: Lot, day: number): Promise<{ budgetUrl: string; detail: string }> {
+  const [e] = await acceptedEventsAt(lot, [{ date: dayPlus(day + lot.rng.int(0, 3)) }]);
+  return { budgetUrl: `${lot.frontUrl}/app/budgets/${e!.budgetId}`, detail: `Cliente ${e!.clientName} · festa em ${brDate(e!.eventDate)} · ${e!.venue}` };
+}
+
+/**
+ * Outra empresa com a configuração inicial concluída e um orçamento em
+ * rascunho dela (cliente e atividade próprios). `feature`: liga esse add-on
+ * nela, como o `feature` do lote (o SQL e o plano reaplicado pelo painel).
+ */
+async function companyWithDraft(lot: Lot, tag: string, feature?: string): Promise<SeededAccount & { budgetUrl: string }> {
+  const [account] = await companyAccounts(lot, tag, 1, { confirmed: true, onboarded: true });
+  if (feature) {
+    enableFeatureFlagDirect(account!.tenantId, feature);
+    await apiChangeTenantPlanBySuperAdmin(account!.tenantId, 'plan_professional');
+  }
+  const api = await extraCompanyApi(account!);
+  try {
+    const [p] = randomPeople(lot.rng, lot.id, 1, `${tag}.cliente`);
+    const client = await apiCreateClient(api, { name: p!.name, email: p!.email, phone: p!.phone, document: p!.cpf });
+    const activity = await apiCreateActivity(api, { name: `${lot.rng.pick(ACTIVITY_NAMES)} ${lot.id}`, price: 40 });
+    const budget = await apiCreateBudget(api, { clientId: client.id, activityIds: [activity.id], eventDate: dayPlus(45), eventLocation: lot.rng.pick(VENUES) });
+    return { ...account!, budgetUrl: `${lot.frontUrl}/app/budgets/${budget.id}` };
+  } finally {
+    await api.dispose();
+  }
+}
+
+/** Um orçamento comunitário em rascunho (ou enviado), de uma instituição do lote; `loss`: equipe de 6 a R$ 0,00 e 5 crianças. */
+async function communityBudget(lot: Lot, institutionId: string, opts: { send?: boolean; loss?: boolean; displacement?: boolean; day: number }): Promise<{ id: string; publicUrl: string }> {
+  const created = await apiCreateBudget(lot.api, {
+    clientId: institutionId,
+    activityIds: [(await activities(lot))[0]!.id],
+    eventDate: lot.freeDay(dayPlus(opts.day + lot.rng.int(0, 2))),
+    childrenCount: opts.loss ? 5 : 20,
+    eventLocation: lot.rng.pick(VENUES),
+    chargeMode: 'Community',
+    ...(opts.loss ? { teamSize: 6, teamPricePerCollaborator: 0 } : { teamSize: 2 }),
+    ...(opts.displacement ? { displacementFee: 60 } : {}),
+  });
+  const publicUrl = opts.send ? (await apiSendBudget(lot.api, created.id)).publicUrl : '';
+  return { id: created.id, publicUrl };
+}
 
 export const budgetSeeds: FlowSeed[] = [
   {
     flow: '5.1',
-    summary: '3 clientes, 3 atividades e 3 pacotes para montar orçamento novo, e 3 orçamentos em rascunho para continuar editando.',
+    summary: '3 clientes, 3 atividades e 3 pacotes para montar orçamento novo, 3 orçamentos em rascunho para continuar editando, um rascunho que não cobre o custo da equipe (5 crianças, 6 pessoas a R$ 0,00), o usuário Financeiro do lote e uma outra empresa com orçamento próprio.',
     run: async (lot) => {
-      await noteClients(lot);
-      await noteActivities(lot);
-      await notePackages(lot);
-      noteBudgets(lot, 'rascunho', await draftBudgets(lot));
+      await noteClients(lot, { for: [['CF-01'], ['CF-02'], []] });
+      await noteActivities(lot, { for: [['CF-01', 'CF-02'], [], []] });
+      await notePackages(lot, { for: [['CF-02'], [], []] });
+      noteBudgets(lot, 'rascunho', await draftBudgets(lot), { for: [['CF-03'], ['CE-03'], []] });
+      noteBudgetStates(lot, ['Loss'], await budgetsIn(lot, ['Loss'], 95), { for: [['CE-04']] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-05']] });
+      await noteOtherCompany(lot, 'budget', { for: ['CE-06'] });
     },
   },
   {
     flow: '5.2',
-    summary: '3 orçamentos em rascunho, completos e prontos para enviar ao cliente.',
-    run: async (lot) => noteBudgets(lot, 'rascunho', await draftBudgets(lot)),
+    summary: '3 orçamentos em rascunho, completos e prontos para enviar ao cliente, um rascunho de um cliente sem e-mail, 2 enviados com o link do cliente, um rascunho que não cobre o custo da equipe, uma festa aceita, o usuário Financeiro do lote e uma outra empresa com orçamento próprio.',
+    run: async (lot) => {
+      noteBudgets(lot, 'rascunho', await draftBudgets(lot), { for: [['CF-01'], ['CE-07'], ['CE-04']] });
+      const [p] = randomPeople(lot.rng, lot.id, 1, 'semmail52');
+      const res = await lot.api.post('/api/clients', { data: { type: 'PF', name: p!.name, phone: p!.phone, document: p!.cpf } });
+      await assertOk(res, 'criar cliente sem e-mail (massa)');
+      const noEmail = await readJson<{ id: string }>(res);
+      const eventDate = lot.freeDay(dayPlus(97 + lot.rng.int(0, 2)));
+      const draft = await apiCreateBudget(lot.api, { clientId: noEmail.id, activityIds: [(await activities(lot))[0]!.id], eventDate, eventLocation: lot.rng.pick(VENUES) });
+      lot.note('Rascunho de cliente sem e-mail', `Cliente ${p!.name} (sem e-mail) · festa em ${brDate(eventDate)} · ${lot.frontUrl}/app/budgets/${draft.id}`, { for: ['CF-02'] });
+      const states = ['Sent', 'Sent', 'Loss'] as const;
+      noteBudgetStates(lot, [...states], await budgetsIn(lot, [...states], 100), { for: [['CF-03'], ['CE-02'], ['CE-01']] });
+      const accepted = await acceptedBudget(lot, 112);
+      lot.note('Orçamento aceito', `${accepted.detail} · ${accepted.budgetUrl}`, { for: ['CE-03'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-04']] });
+      await noteOtherCompany(lot, 'budget', { for: ['CE-05'] });
+    },
   },
   {
     flow: '5.3',
-    summary: '3 orçamentos enviados, cada um com o link público do cliente (um para aceitar, um para pedir alteração e um para deixar sem resposta), e 4 orçamentos já aceitos pelo link, com a festa e novidades para o bloco "Acompanhe seu evento": só o aceite; o aceite e o pagamento; o aceite, o pagamento e uma pessoa da equipe confirmada; e uma venda via parceiro paga.',
+    summary: '3 orçamentos enviados, cada um com o link público do cliente (um para aceitar, um para pedir alteração e um para o endereço incompleto), um enviado com 3 pedidos de ajuste sem resposta, um enviado e depois cancelado, um enviado com a validade vencida (expirado), 2 enviados de outra empresa que usa contrato no aceite (com modelo padrão da categoria), e 4 orçamentos já aceitos pelo link, com a festa e novidades para o bloco "Acompanhe seu evento": só o aceite; o aceite e o pagamento; o aceite, o pagamento e uma pessoa da equipe confirmada; e uma venda via parceiro paga.',
     run: async (lot) => {
-      noteBudgets(lot, 'enviado', await sentBudgets(lot));
-      // Etapa 319 — o resumo do evento ao cliente (CF-04, CE-10).
+      noteBudgets(lot, 'enviado', await sentBudgets(lot), { for: [['CF-01'], ['CF-03'], ['CE-01', 'CE-08']] });
+      const asked = await budgetWithOpenChangeRequests(lot);
+      lot.note(
+        'Orçamento com 3 pedidos de ajuste sem resposta',
+        `Cliente ${asked.clientName} · festa em ${brDate(asked.eventDate)} · link do cliente: ${frontLink(lot, asked.publicUrl)}`,
+        { for: ['CE-03'] },
+      );
+      const cancelled = await cancelledBudget(lot);
+      lot.note('Orçamento cancelado depois do envio', `Cliente ${cancelled.clientName} · link do cliente: ${frontLink(lot, cancelled.publicUrl)}`, { for: ['CE-05'] });
+      noteBudgetStates(lot, ['Expired'], await budgetsIn(lot, ['Expired'], 103), { for: [['CE-04', 'CE-09']] });
+      const other = await otherCompanyWithData(lot);
+      other.contractBudgetUrls.forEach((url, i) =>
+        lot.note(`Orçamento com contrato no aceite ${i + 1}`, `da outra empresa ${other.name} · link do cliente: ${frontLink(lot, url)}`, { for: [['CF-02'], ['CE-02']][i] }),
+      );
+      // Etapa 319 — o resumo do evento ao cliente (CF-04, CE-10); o CE-06 reabre o link do aceite do CF-01.
       (await acceptedBudgetsWithNews(lot)).forEach((b, i) =>
         lot.note(
           `Orçamento aceito ${i + 1}${b.partnerSale ? ' (venda via parceiro)' : ''}`,
-          `Cliente ${b.clientName} · festa em ${brDate(b.eventDate)} · ${b.venue} · ${b.news} · link do cliente: ${b.publicUrl}`,
+          `Cliente ${b.clientName} · festa em ${brDate(b.eventDate)} · ${b.venue} · ${b.news} · link do cliente: ${frontLink(lot, b.publicUrl)}`,
+          { for: [['CF-04', 'CE-06'], ['CF-04'], ['CF-04'], ['CE-10']][i] },
         ),
       );
+      await noteOtherCompany(lot, undefined, { for: ['CE-11'] });
     },
   },
   {
     flow: '5.4',
-    summary: '3 orçamentos enviados, para editar e reenviar (cada edição gera versão nova e link novo).',
-    run: async (lot) => noteBudgets(lot, 'enviado', await sentBudgets(lot)),
+    summary: '2 orçamentos enviados uma vez, com o link do cliente, um recusado depois do envio, um rascunho nunca enviado, um expirado, uma festa aceita, o usuário Financeiro do lote e uma outra empresa com orçamento próprio.',
+    run: async (lot) => {
+      // Etapa 566 — o CF-03 e o CE-03 seguem o orçamento que o CF-01 editou e reenviou (encadeados).
+      const states = ['Sent', 'Sent', 'Refused', 'Draft', 'Expired'] as const;
+      noteBudgetStates(lot, [...states], await budgetsIn(lot, [...states], 30), { for: [['CF-01', 'CF-03', 'CE-03'], ['CE-06'], ['CF-02'], ['CE-01'], ['CE-04']] });
+      const accepted = await acceptedBudget(lot, 105);
+      lot.note('Orçamento aceito', `${accepted.detail} · ${accepted.budgetUrl}`, { for: ['CE-02'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-04']] });
+      await noteOtherCompany(lot, 'budget', { for: ['CE-05'] });
+    },
   },
   {
     flow: '5.5',
-    summary: '9 orçamentos nos três estados principais: 3 em rascunho, 3 enviados e 3 aceitos (com a festa criada).',
+    summary: '9 orçamentos em todos os estados (1 rascunho, 4 enviados, 1 cancelado, 1 recusado, 1 expirado e 1 enviado com a validade do link vencida), uma festa aceita, o usuário Financeiro do lote e uma outra empresa com orçamento próprio.',
     run: async (lot) => {
-      noteBudgets(lot, 'rascunho', await draftBudgets(lot));
-      noteBudgets(lot, 'enviado', await sentBudgets(lot, 45));
-      noteEvents(lot, 'orçamento aceito', await acceptedEvents(lot, 60));
+      const states = ['Draft', 'Sent', 'Sent', 'Sent', 'Sent', 'Cancelled', 'Refused', 'Expired', 'LinkExpired'] as const;
+      noteBudgetStates(lot, [...states], await budgetsIn(lot, [...states], 30), {
+        for: [['CF-02'], ['CF-01', 'CF-02'], ['CF-04'], ['CE-07'], ['CE-04'], ['CF-03', 'CF-02'], ['CE-03', 'CF-02'], ['CF-02'], ['CE-01']],
+      });
+      const accepted = await acceptedBudget(lot, 107);
+      lot.note('Orçamento aceito', `${accepted.detail} · ${accepted.budgetUrl}`, { for: ['CE-02', 'CE-06', 'CF-02'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-04']] });
+      await noteOtherCompany(lot, 'budget', { for: ['CE-05'] });
     },
   },
   {
     flow: '5.6',
-    summary: '3 orçamentos enviados e sem resposta, para o gestor marcar como recusado com motivo.',
-    run: async (lot) => noteBudgets(lot, 'enviado', await sentBudgets(lot)),
+    summary: '3 orçamentos enviados e sem resposta, para o gestor marcar como recusado com motivo, um recusado com motivo, um rascunho, o usuário Financeiro do lote e uma outra empresa com dados.',
+    run: async (lot) => {
+      // Etapa 566 — o CE-06 tenta aceitar o orçamento que o CF-01 recusou (encadeados).
+      const states = ['Sent', 'Refused', 'Sent', 'Sent', 'Draft'] as const;
+      noteBudgetStates(lot, [...states], await budgetsIn(lot, [...states], 30), { for: [['CF-01', 'CE-06'], ['CF-03'], ['CE-01', 'CE-05', 'CE-02'], ['CE-04'], []] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-02']] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-03'] });
+    },
   },
   {
     flow: '5.7',
-    summary: '3 orçamentos em rascunho de clientes com celular e o canal de WhatsApp da empresa conectado (número de teste; o envio sai pelo simulador de WhatsApp da stack de e2e).',
+    summary: '3 orçamentos em rascunho de clientes com celular e o canal de WhatsApp da empresa conectado (número de teste; o envio sai pelo simulador de WhatsApp da stack de e2e), um rascunho de um cliente que escreveu para a empresa agora há pouco, um enviado, um rascunho que não cobre o custo da equipe, uma outra empresa com o add-on de WhatsApp e sem número conectado e outra sem o add-on, cada uma com um rascunho, o usuário Financeiro do lote e uma outra empresa com orçamento próprio.',
     run: async (lot) => {
       const phoneNumberId = await whatsappChannel(lot);
       lot.note('Canal de WhatsApp da empresa', `conectado · identificador do número: ${phoneNumberId}`);
-      noteBudgets(lot, 'rascunho', await draftBudgets(lot));
+      noteBudgets(lot, 'rascunho', await draftBudgets(lot), { for: [['CF-01'], [], ['CE-05']] });
+      const [chat] = await inboundConversations(lot, [{ text: 'Oi! Vocês me mandam o orçamento da festa por aqui?' }]);
+      const [p] = randomPeople(lot.rng, lot.id, 1, 'escreveu57');
+      const writer = await apiCreateClient(lot.api, { name: p!.name, email: p!.email, phone: chat!.phone.replace(/^\+55/, ''), document: p!.cpf });
+      const eventDate = lot.freeDay(dayPlus(99 + lot.rng.int(0, 2)));
+      const draft = await apiCreateBudget(lot.api, { clientId: writer.id, activityIds: [(await activities(lot))[0]!.id], eventDate, eventLocation: lot.rng.pick(VENUES) });
+      lot.note('Rascunho de cliente que acabou de escrever', `Cliente ${p!.name} · WhatsApp ${chat!.phone} · festa em ${brDate(eventDate)} · ${lot.frontUrl}/app/budgets/${draft.id}`, { for: ['CF-02'] });
+      const states = ['Sent', 'Loss'] as const;
+      noteBudgetStates(lot, [...states], await budgetsIn(lot, [...states], 101), { for: [['CF-03'], ['CE-06']] });
+      const disconnected = await companyWithDraft(lot, 'semnumero57', 'feature_whatsapp');
+      lot.note(`Empresa com WhatsApp sem número conectado: ${disconnected.name}`, `Login: ${disconnected.email} · Senha: ${disconnected.password} · rascunho: ${disconnected.budgetUrl}`, { for: ['CE-01'] });
+      const plain = await companyWithDraft(lot, 'semwhats57');
+      lot.note(`Empresa sem o add-on de WhatsApp: ${plain.name}`, `Login: ${plain.email} · Senha: ${plain.password} · rascunho: ${plain.budgetUrl}`, { for: ['CE-04'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-05']] });
+      await noteOtherCompany(lot, 'budget', { for: ['CE-07'] });
     },
   },
   {
     flow: '5.8',
-    summary: '3 ações comunitárias (orçamento sem cobrança) já confirmadas, cada uma com o evento criado, e 3 atividades para montar outra.',
+    summary: '3 ações comunitárias (orçamento sem cobrança) já confirmadas, cada uma com o evento criado, 3 atividades para montar outra, uma instituição cliente e, dela, 4 orçamentos comunitários em rascunho (um com equipe de 6 a R$ 0,00 e 5 crianças), um comunitário enviado com deslocamento e equipe, com o link, e um rascunho pago; o usuário Financeiro do lote e um orçamento comunitário em rascunho de uma outra empresa, com o endereço da tela.',
     run: async (lot) => {
       (await communityEvents(lot)).forEach((e, i) => lot.note(`Ação comunitária ${i + 1} (confirmada)`, `evento em ${brDate(e.eventDate)}, sem cobrança`));
-      await noteActivities(lot);
+      await noteActivities(lot, { for: [['CF-01'], [], []] });
+      const name = `Escola Estadual Teste ${lot.id}`;
+      const school = await apiCreateClient(lot.api, { name, email: `escola.${lot.id}@massa.test`, phone: randomMobile(lot.rng), document: randomCpf(lot.rng) });
+      lot.note(`Instituição: ${name}`, 'cliente ativo, sem orçamento', { for: ['CF-01'] });
+      const app = `${lot.frontUrl}/app/budgets`;
+      const send = await communityBudget(lot, school.id, { day: 115 });
+      lot.note('Comunitário em rascunho (equipe de 2)', `${app}/${send.id}`, { for: ['CF-02'] });
+      const back = await communityBudget(lot, school.id, { day: 118, loss: true });
+      lot.note('Comunitário em rascunho (equipe de 6 a R$ 0,00, 5 crianças)', `${app}/${back.id}`, { for: ['CE-01'] });
+      const read = await communityBudget(lot, school.id, { day: 121 });
+      lot.note('Comunitário em rascunho (para quem não confirma ação)', `${app}/${read.id}`, { for: ['CE-02'] });
+      const tabs = await communityBudget(lot, school.id, { day: 124 });
+      lot.note('Comunitário em rascunho (duas abas)', `${app}/${tabs.id}`, { for: ['CE-06'] });
+      const sent = await communityBudget(lot, school.id, { day: 127, send: true, displacement: true });
+      lot.note('Comunitário enviado (deslocamento de R$ 60,00 e equipe de 2)', `${app}/${sent.id} · link da instituição: ${frontLink(lot, sent.publicUrl)}`, { for: ['CF-03'] });
+      noteBudgetStates(lot, ['Draft'], await budgetsIn(lot, ['Draft'], 130), { for: [['CE-02', 'CE-05']] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-02']] });
+      const other = await otherCompanyWithData(lot);
+      const otherApi = await extraCompanyApi(other);
+      try {
+        const foreign = await apiCreateBudget(otherApi, {
+          clientId: other.clientId, activityIds: [other.activityId], eventDate: dayPlus(133 + lot.rng.int(0, 2)), childrenCount: 20, eventLocation: lot.rng.pick(VENUES), chargeMode: 'Community', teamSize: 2,
+        });
+        lot.note(`Comunitário de outra empresa: ${other.name}`, `${app}/${foreign.id} · abra logado na empresa do lote · Login do dono: ${other.email} · Senha: ${other.password}`, { for: ['CE-03'] });
+      } finally {
+        await otherApi.dispose();
+      }
     },
   },
   {
     flow: '5.9',
-    summary: '3 clientes e 3 atividades para montar orçamento novo, 3 orçamentos em rascunho com a festa daqui a cerca de 11 meses, com a data já confirmada, e 3 leads novos com a data desejada daqui a cerca de 6 semanas; a empresa nova não tem festas fechadas, então a régua é o parâmetro de 300 dias.',
+    summary: '3 clientes e 3 atividades para montar orçamento novo, 3 orçamentos em rascunho com a festa daqui a cerca de 11 meses, com a data já confirmada, 3 leads novos com a data desejada daqui a cerca de 6 semanas, o usuário Financeiro do lote, uma outra empresa com lead próprio e uma empresa nova, sem cadastros, para trocar o parâmetro de antecedência; a empresa do lote não tem festas fechadas, então a régua é o parâmetro de 300 dias.',
     run: async (lot) => {
-      await noteClients(lot);
+      await noteClients(lot, { for: [['CF-01', 'CF-02', 'CE-01', 'CE-03'], [], []] });
       await noteActivities(lot);
       // Etapa 307 — de 330 a ~350 dias: acima dos 300 do parâmetro e abaixo do
       // limite da validade automática (um ano antes da festa). O helper manda a
       // ciência da data, então o rascunho nasce confirmado (CF-03, CE-02, CE-04).
-      noteBudgets(lot, 'rascunho com a data longe, já confirmada', await draftBudgets(lot, 330));
+      noteBudgets(lot, 'rascunho com a data longe, já confirmada', await draftBudgets(lot, 330), { for: [['CF-03'], ['CE-02'], ['CE-04']] });
       // Etapa 310 — leads com a data desejada: convertidos em orçamento, trazem
       // a data pedida pelo cliente (CF-05, CE-08, CE-09, CE-10).
-      await noteLeads(lot, 40);
+      await noteLeads(lot, 40, { for: [['CF-05'], ['CE-08'], ['CE-09']] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-05']] });
+      await noteOtherCompany(lot, 'lead', { for: ['CE-10'] });
+      // Etapa 566 — o CE-06 troca o parâmetro de antecedência: empresa própria,
+      // para a do lote seguir com os 300 dias de que os outros cenários dependem.
+      noteAccounts(lot, 'Empresa para trocar a antecedência', await companyAccounts(lot, 'antecedencia59', 1, { confirmed: true, onboarded: true }), { for: [['CE-06']] });
     },
   },
   {
     flow: '5.10',
-    summary: '3 orçamentos enviados, cada um com o link público do cliente: um para aceitar confirmando a data, um para dizer que a data está errada e um para as recusas do passo da data.',
+    summary: '3 orçamentos enviados, cada um com o link público do cliente: um para aceitar confirmando a data, um para dizer que a data está errada e um para as recusas do passo da data; um enviado com 3 pedidos de ajuste sem resposta, um enviado com o link para aceitar com o login da outra empresa aberto no navegador e uma outra empresa com dados.',
     // Etapa 308 — o passo "Data do evento" começa num orçamento enviado (CF-01,
     // CF-02, CE-01, CE-04, CE-05); a data de cada um está no arquivo do lote.
-    run: async (lot) => noteBudgets(lot, 'enviado', await sentBudgets(lot)),
+    // Etapa 566 — o CF-03 e o CE-07 seguem o orçamento que o CF-01 aceitou (encadeados).
+    run: async (lot) => {
+      noteBudgets(lot, 'enviado', await sentBudgets(lot), { for: [['CF-01', 'CF-03', 'CE-07'], ['CF-02', 'CE-04'], ['CE-01']] });
+      const asked = await budgetWithOpenChangeRequests(lot);
+      lot.note('Orçamento com 3 pedidos de ajuste sem resposta', `Cliente ${asked.clientName} · festa em ${brDate(asked.eventDate)} · link do cliente: ${frontLink(lot, asked.publicUrl)}`, { for: ['CE-05'] });
+      // Etapa 566 — o CE-06 aceita um orçamento da empresa do lote: registro próprio, além do login da outra empresa.
+      noteBudgetStates(lot, ['Sent'], await budgetsIn(lot, ['Sent'], 136), { for: [['CE-06']] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-06'] });
+    },
   },
   {
     flow: '5.11',
-    summary: '3 clientes e 3 atividades para montar orçamento novo, e 34 festas já aceitas: 33 de sexta a domingo, em 11 fins de semana seguidos, e 1 numa quarta-feira; a quarta-feira fica com 2% das festas da empresa, abaixo dos 5% que pedem a confirmação do dia.',
+    summary: '3 clientes e 3 atividades para montar orçamento novo, 34 festas já aceitas: 33 de sexta a domingo, em 11 fins de semana seguidos, e 1 numa quarta-feira; a quarta-feira fica com 2% das festas da empresa, abaixo dos 5% que pedem a confirmação do dia. Mais uma outra empresa, com uma festa só.',
     run: async (lot) => {
-      await noteClients(lot);
+      await noteClients(lot, { for: [['CF-01', 'CF-03', 'CE-01'], [], []] });
       await noteActivities(lot);
       // Etapa 311 (CD-F) — 34 festas (amostra de 30 ou mais) concentradas de
       // sexta a domingo: a quarta fica com 1/34 (2%) e avisa; o sábado não
@@ -121,17 +284,18 @@ export const budgetSeeds: FlowSeed[] = [
       // a ciência de `UnusualWeekday` junto com a de `FarFromUsual`.
       let toFriday = (5 - new Date().getUTCDay() + 7) % 7;
       if (toFriday < 3) toFriday += 7;
-      noteEvents(lot, 'aceita, numa quarta-feira', await acceptedEventsAt(lot, [{ date: dayPlus(toFriday + 12), fixedDate: true }]));
+      noteEvents(lot, 'aceita, numa quarta-feira', await acceptedEventsAt(lot, [{ date: dayPlus(toFriday + 12), fixedDate: true }]), undefined, { for: [['CE-01']] });
       const weekend = Array.from({ length: 33 }, (_, i) => ({
         date: dayPlus(toFriday + Math.floor(i / 3) * 7 + (i % 3)),
         fixedDate: true,
       }));
       noteEvents(lot, 'aceita, de sexta a domingo', await acceptedEventsAt(lot, weekend));
+      await noteOtherCompany(lot, undefined, { for: ['CF-02', 'CE-02'] });
     },
   },
   {
     flow: '5.12',
-    summary: '3 atividades (R$ 40, R$ 60 e R$ 80 por criança), 3 pacotes de uma atividade cada e 3 orçamentos em rascunho, cada um com um pacote e 10, 15 e 20 crianças (totais diferentes e crescentes), para ordenar a lista por "Total", filtrar por faixa de valor e ver a ordem mudar depois de subir o preço da atividade do pacote de um orçamento.',
+    summary: '3 atividades (R$ 40, R$ 60 e R$ 80 por criança), 3 pacotes de uma atividade cada e 3 orçamentos em rascunho, cada um com um pacote e 10, 15 e 20 crianças (totais diferentes e crescentes), para ordenar a lista por "Total", filtrar por faixa de valor e ver a ordem mudar depois de subir o preço da atividade do pacote de um orçamento; um segundo trio igual (atividades, pacotes e rascunhos com "envio" no nome, em outras datas), para enviar um e ver que ele não muda de lugar; mais uma outra empresa com dados.',
     // Etapa 357 (PF-K) — a ordem por Total sai da coluna gravada; mudar o preço
     // da atividade do PACOTE reordena a lista (CF-01, CF-02, CF-03). Só pacote:
     // a linha avulsa congela o preço na gravação. Atividades e pacotes próprios
@@ -142,16 +306,19 @@ export const budgetSeeds: FlowSeed[] = [
       const packageNames = lot.rng.take(PACKAGE_NAMES, RECORDS_PER_FLOW);
       const venues = lot.rng.take(VENUES, RECORDS_PER_FLOW);
       const prices = [40, 60, 80];
+      // Etapa 566 — o CF-03 e o CF-04 mudam a ordem: cada um tem o próprio trio (o do CF-04 com "envio" no nome e outras datas).
+      const trio = async (label: string, firstDay: number) => {
       const pkgs: Named[] = [];
       const budgets: SeededBudget[] = [];
+      const acts: string[] = [];
       for (let i = 0; i < RECORDS_PER_FLOW; i++) {
-        const activityName = `${names[i]!} (valor ${i + 1})`;
+        const activityName = `${names[i]!} (${label}valor ${i + 1})`;
         const activity = await apiCreateActivity(lot.api, { name: activityName, price: prices[i]!, description: `${activityName} para festas infantis` });
-        lot.note(`Atividade ${i + 1}: ${activityName}`, `R$ ${prices[i]!},00 por criança`);
-        const packageName = `${packageNames[i]!} (valor ${i + 1})`;
+        acts.push(activityName);
+        const packageName = `${packageNames[i]!} (${label}valor ${i + 1})`;
         const pkg = await apiCreatePackage(lot.api, { name: packageName, activityIds: [activity.id] });
         pkgs.push({ id: pkg.id, name: packageName });
-        const eventDate = dayPlus(30 + i * 7);
+        const eventDate = lot.freeDay(dayPlus(firstDay + i * 7));
         const created = await apiCreateBudget(lot.api, {
           clientId: cs[i]!.id,
           activityIds: [],
@@ -162,8 +329,19 @@ export const budgetSeeds: FlowSeed[] = [
         });
         budgets.push({ id: created.id, clientName: cs[i]!.name, eventDate, venue: venues[i]!, activityName: `${activityName} (pacote ${packageName}, ${10 + i * 5} crianças)` });
       }
-      noteNamed(lot, 'Pacote', pkgs, (_, i) => `ativo, só com a atividade ${i + 1}`);
-      noteBudgets(lot, 'rascunho', budgets);
+      return { pkgs, budgets, acts };
+      };
+      const order = await trio('', 30);
+      // Etapa 566 — o CE-02 é o passo 1 e 2 do CF-03 (encadeados no preço da primeira atividade).
+      order.acts.forEach((a, i) => lot.note(`Atividade ${i + 1}: ${a}`, `R$ ${prices[i]!},00 por criança`, { for: [['CF-03', 'CE-02'], [], []][i] }));
+      noteNamed(lot, 'Pacote', order.pkgs, (_, i) => `ativo, só com a atividade ${i + 1}`);
+      noteBudgets(lot, 'rascunho', order.budgets, { for: [['CF-01', 'CF-02', 'CF-03', 'CE-02'], ['CF-01', 'CF-02'], ['CF-01', 'CF-02']] });
+      const sending = await trio('envio, ', 51);
+      sending.acts.forEach((a, i) => lot.note(`Atividade ${i + 1} (envio): ${a}`, `R$ ${prices[i]!},00 por criança`, { for: [[], ['CF-04'], []][i] }));
+      noteNamed(lot, 'Pacote (envio)', sending.pkgs, (_, i) => `ativo, só com a atividade ${i + 1} (envio)`);
+      // O CF-04 envia o do meio do segundo trio e confere a ordem dos três.
+      noteBudgets(lot, 'rascunho (envio)', sending.budgets, { for: [['CF-04'], ['CF-04'], ['CF-04']] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-01'] });
     },
   },
 ];

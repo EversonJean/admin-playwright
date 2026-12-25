@@ -8,6 +8,13 @@ import { Lot } from './lot';
  * `.claude/scripts/check-scenarios.js`, que copia o `summary` para o arquivo de
  * cenário: os dois ficam em linhas seguidas, nesta ordem, cada um como UMA
  * string de aspas simples numa linha só, sem concatenar e sem template.
+ *
+ * Cada registro diz a que cenário serve pelo terceiro argumento do `note`:
+ * `lot.note(label, detail, { for: ['CF-01', 'CE-06'] })` (num auxiliar `note*`
+ * que anota vários, uma lista por registro). O `for` é literal, escrito dentro
+ * da entrada: o script atribui à entrada todo `for: [...]` entre o `flow:` dela
+ * e o `flow:` seguinte (ou o `];`), e o lista no bloco Massa de teste do
+ * cenário. Registro sem `for` é cadastro de apoio.
  */
 export interface FlowSeed {
   flow: string;

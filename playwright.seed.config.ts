@@ -26,7 +26,7 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   reporter: [['list']],
-  timeout: 30 * 60_000,
+  timeout: 120 * 60_000,
   use: { ignoreHTTPSErrors: true },
   webServer:
     process.env.SEED_UP === 'true' ? e2eServers.filter((s) => !FRONT_SERVERS.includes(s.name ?? '')) : undefined,

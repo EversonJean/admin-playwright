@@ -1,6 +1,7 @@
 import { test } from '@playwright/test';
 import { ALL_SEEDS, resolveSeeds } from './flows';
 import { openLot, writeLotReport } from './lib/lot';
+import { RoundMode, writeRound } from './lib/round';
 
 /**
  * Carga de massa para teste manual. Não é teste: roda pelo Playwright só para
@@ -9,6 +10,8 @@ import { openLot, writeLotReport } from './lib/lot';
  *
  *   SEED_FLOWS  fluxos pedidos, separados por vírgula (`5.3,10.1`, `5`, `fc`, `all`)
  *   SEED_LOT    id do lote, para refazer a MESMA carga (só com uma repetição)
+ *   SEED_ROUND  `fluxos` ou `fumaca`: grava a rodada de teste manual do lote em
+ *               `docs/cenarios-de-teste/execucoes/` (`lib/round.ts`); vazio, sem rodada
  *
  * Cada repetição (`--runs N` vira `--repeat-each N`) é um lote: uma empresa
  * nova com a mesma estrutura e dados sorteados de novo.
@@ -17,8 +20,8 @@ import { openLot, writeLotReport } from './lib/lot';
 const requested = (process.env.SEED_FLOWS ?? '').split(',').filter(Boolean);
 
 test('massa de teste', async ({}, testInfo) => {
-  // um lote com todos os fluxos faz centenas de chamadas, em série
-  test.setTimeout(30 * 60_000);
+  // um lote com todos os fluxos faz milhares de chamadas, em série: passou de 30 min na Etapa 566
+  test.setTimeout(120 * 60_000);
 
   const { seeds, unknown } = resolveSeeds(requested);
   if (unknown.length > 0 || seeds.length === 0) {
@@ -28,14 +31,17 @@ test('massa de teste', async ({}, testInfo) => {
 
   const lot = await openLot(testInfo.repeatEachIndex === 0 ? process.env.SEED_LOT || undefined : undefined);
   const failures: string[] = [];
+  const failed: string[] = [];
   try {
     for (const seed of seeds) {
       lot.currentFlow = seed.flow;
       try {
+        await lot.renewIfOld();
         await seed.run(lot);
       } catch (error) {
         // um fluxo que falha não derruba os outros: fica anotado no lote e a carga sai com erro
         const message = error instanceof Error ? error.message : String(error);
+        failed.push(seed.flow);
         failures.push(`${seed.flow}: ${message}`);
         lot.note('[FALHOU] carga deste fluxo', message.slice(0, 400));
       }
@@ -48,6 +54,8 @@ test('massa de teste', async ({}, testInfo) => {
     console.log(`  registros anotados: ${lot.records.length}`);
     console.log(`  roteiro do lote: ${file}\n`);
     await lot.dispose();
+    const round = process.env.SEED_ROUND as RoundMode | undefined;
+    if (round) console.log(`  rodada: ${writeRound(lot, round, requested, seeds.map((s) => s.flow), failed)}\n`);
   }
 
   if (failures.length > 0) throw new Error(`Carga incompleta no lote ${lot.id}:\n- ${failures.join('\n- ')}`);

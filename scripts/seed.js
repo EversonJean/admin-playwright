@@ -17,6 +17,15 @@
  *   npm run seed -- 5.3 --up            sobe o back e os simuladores do e2e só para carregar (aplicação parada)
  *   npm run seed -- 5.3 --up --db massa sobe o back num banco à parte (criado e migrado na hora), sem tocar no do e2e
  *   npm run seed -- --list              os fluxos que têm massa e o que cada um cria
+ *   npm run seed -- 5.3 10.1 --round    grava também a rodada de teste manual do lote, já preenchida
+ *   npm run seed -- all --round fumaca  a rodada do roteiro de fumaça (só com a carga de tudo)
+ *
+ * Rodada (`--round`): `docs/cenarios-de-teste/execucoes/rodada-AAAA-MM-DD-<lote>.md`
+ * do workspace, uma linha por cenário de cada fluxo carregado (`--round fumaca`:
+ * uma por linha do `ROTEIRO-DE-FUMACA.md`), com o registro da massa de cada um
+ * na Observação; com `--runs N`, uma rodada por lote. Com `--lot`, recusa se a
+ * rodada daquele lote já existe. Sem o workspace (repo de e2e sozinho), a
+ * carga segue sem a rodada.
  *
  * Alvo: por padrão o back, o front e o banco do `.env` (os mesmos do e2e).
  * Para a aplicação de desenvolvimento, diga onde ela está:
@@ -45,10 +54,11 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const out = { flows: [], runs: 1, lot: null, list: false, help: false, up: false };
+  const out = { flows: [], runs: 1, lot: null, list: false, help: false, up: false, round: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') out.help = true;
+    else if (arg === '--round') out.round = argv[i + 1] === 'fumaca' ? argv[++i] : 'fluxos';
     else if (arg === '--list') out.list = true;
     else if (arg === '--up') out.up = true;
     else if (arg === '--runs') out.runs = Number(argv[++i]);
@@ -88,6 +98,26 @@ function catalog() {
   return out;
 }
 
+/** As recusas do `--round` antes de carregar; devolve o modo que vai ao `run.seed.ts` (ou null, sem rodada). */
+function checkRound(args) {
+  if (!args.round) return null;
+  if (args.round === 'fumaca' && !args.flows.some((f) => f.toLowerCase() === 'all'))
+    fail('--round fumaca só vale com a carga de tudo: npm run seed -- all --round fumaca');
+  // `docs/` do workspace: dois níveis acima de `admin-playwright`
+  const runs = path.resolve(ROOT, '..', '..', 'docs', 'cenarios-de-teste', 'execucoes');
+  if (!fs.existsSync(runs)) {
+    console.log('[NOTA] docs/cenarios-de-teste/execucoes não encontrado (repo de e2e sem o workspace): a carga segue sem a rodada.');
+    return null;
+  }
+  const existing = args.lot && fs.readdirSync(runs).find((n) => n.startsWith('rodada-') && n.endsWith(`-${args.lot}.md`));
+  if (existing)
+    fail(
+      `a rodada do lote ${args.lot} já existe (${path.join(runs, existing)}); refazer a massa do lote mexeria no que ela registra. ` +
+        'Para uma rodada nova, carregue sem --lot.',
+    );
+  return args.round;
+}
+
 function health(url) {
   return new Promise((resolve) => {
     const client = url.startsWith('https') ? https : http;
@@ -111,6 +141,7 @@ async function main() {
   if (!Number.isInteger(args.runs) || args.runs < 1 || args.runs > 20) fail('--runs espera um número de 1 a 20');
   if (args.lot && args.runs > 1) fail('--lot refaz UMA carga; não combina com --runs');
   if (args.lot && !/^[0-9a-f]{6}$/.test(args.lot)) fail('--lot espera o id de 6 caracteres do lote (ex.: a1b2c3)');
+  const round = checkRound(args);
 
   const backUrl = process.env.BACK_URL ?? 'https://localhost:1501';
   const host = new URL(backUrl).hostname;
@@ -132,7 +163,7 @@ async function main() {
     cwd: ROOT,
     stdio: 'inherit',
     shell: true,
-    env: { ...process.env, BACK_URL: backUrl, SEED_FLOWS: args.flows.join(','), SEED_LOT: args.lot ?? '', SEED_UP: args.up ? 'true' : '' },
+    env: { ...process.env, BACK_URL: backUrl, SEED_FLOWS: args.flows.join(','), SEED_LOT: args.lot ?? '', SEED_UP: args.up ? 'true' : '', SEED_ROUND: round ?? '' },
   });
   process.exit(result.status ?? 1);
 }

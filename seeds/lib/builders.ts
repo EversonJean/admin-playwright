@@ -1,5 +1,7 @@
+import { APIRequestContext } from '@playwright/test';
 import {
   apiAddCollaboratorSkill,
+  apiCompleteOnboarding,
   apiCreateActivity,
   apiCreateClient,
   apiCreateCollaborator,
@@ -7,11 +9,15 @@ import {
   apiCreateEventCategory,
   apiCreatePackage,
   apiCreateProduct,
+  apiCreateSkill,
   apiFindOrCreateSkill,
+  apiSetSettingParameter,
 } from '../../helpers/api-entities';
 import {
   apiAcceptPublicBudget,
   apiAssignCollaborator,
+  apiCancelBudget,
+  apiCompleteEvent,
   apiConfirmCollaborator,
   apiCreateBudget,
   apiCreatePaymentPlan,
@@ -22,33 +28,37 @@ import {
   apiIssueEventFormLink,
   apiRegisterPayment,
   apiSendBudget,
+  apiStartEvent,
+  apiUpdateBudget,
   createPublicApiContext,
   extractTokenFromPublicUrl,
   setupCommunityEvent,
 } from '../../helpers/api-event-flow';
-import { createApiContext, signupAndConfirm } from '../../helpers/api-client';
+import { createApiContext, createBearerApiContext, loginViaApi, signupAndConfirm } from '../../helpers/api-client';
 import {
   enableFeatureFlagDirect,
   ensureTriggerWhatsAppTemplateDirect,
+  execSql,
+  expireBudgetPublicLinkDirect,
   seedCollaboratorPortalUserDirect,
   seedConnectedWhatsappTenantDirect,
   seedUserWithRoleDirect,
+  setBudgetStatusDirect,
 } from '../../helpers/db-helper';
 import { addCompanyExpense, addEventExpense } from '../../helpers/monthly-expenses';
 import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
-import { setupRainParty } from '../../helpers/rain-plan';
+import { tenantDayPlus } from '../../helpers/rain-plan';
+import { apiConversationIdByPhone, receiveInbound, toE164Br } from '../../helpers/whatsapp-flow';
+import { setupReservedRental } from '../../helpers/rental-preparation';
+import { assertOk, readJson, unwrapList } from '../../helpers/response';
 import {
-  apiCreateEquipmentType,
-  apiCreateEquipmentUnit,
-  apiCreateRental,
-  apiTransitionRental,
-  inspectRentalBatch,
-  setupReservedRental,
-} from '../../helpers/rental-preparation';
-import { assertOk, readJson } from '../../helpers/response';
-import { setupAcceptedEvent, setupDraftContract, setupPaidEvent } from '../../helpers/setup-flows';
+  apiCreateActiveContractTemplate,
+  setupAcceptedEvent,
+  setupDraftContract,
+  setupPaidEvent,
+} from '../../helpers/setup-flows';
 import { SUPER_ADMIN_EMAIL, SUPER_ADMIN_PASSWORD, SUPER_ADMIN_TOTP_SECRET } from '../../helpers/super-admin-session';
-import { Lot, LOT_PASSWORD } from './lot';
+import { frontLink, Lot, LOT_PASSWORD, NoteFor, NotesFor } from './lot';
 import {
   ACTIVITY_NAMES,
   brDate,
@@ -61,6 +71,7 @@ import {
   randomAddress,
   randomCnpj,
   randomCompanyName,
+  randomCpf,
   randomMobile,
   randomPeople,
   SKILL_NAMES,
@@ -90,7 +101,7 @@ export interface Named {
 export type SeededClient = Person & { id: string };
 
 /** Plano em que o signup deixa a empresa do lote (`SignupOptions.DefaultTrialPlanCode` do back). */
-const SIGNUP_PLAN_CODE = 'plan_professional';
+export const SIGNUP_PLAN_CODE = 'plan_professional';
 
 /**
  * Liga um add-on da empresa do lote, uma vez.
@@ -318,7 +329,8 @@ export async function draftBudgets(lot: Lot, firstDay = 30): Promise<SeededBudge
   const venues = lot.rng.take(VENUES, RECORDS_PER_FLOW);
   const out: SeededBudget[] = [];
   for (let i = 0; i < RECORDS_PER_FLOW; i++) {
-    const eventDate = dayPlus(firstDay + i * 7 + lot.rng.int(0, 3));
+    // Cada orçamento num dia só dele, como as festas (`lot.freeDay`): aceito depois e com equipe, ele não pode cair no dia de outra festa do lote.
+    const eventDate = lot.freeDay(dayPlus(firstDay + i * 7 + lot.rng.int(0, 3)));
     const created = await apiCreateBudget(lot.api, {
       clientId: cs[i]!.id,
       activityIds: [acts[i]!.id],
@@ -405,10 +417,10 @@ export async function acceptedBudgetsWithNews(lot: Lot): Promise<AcceptedBudgetW
   return out;
 }
 
-export function noteBudgets(lot: Lot, state: string, list: SeededBudget[]): void {
+export function noteBudgets(lot: Lot, state: string, list: SeededBudget[], opts?: NotesFor): void {
   list.forEach((b, i) => {
-    const link = 'publicUrl' in b ? ` · link do cliente: ${(b as SentBudget).publicUrl}` : '';
-    lot.note(`Orçamento ${i + 1} (${state})`, `${describeBudget(b)}${link}`);
+    const link = 'publicUrl' in b ? ` · link do cliente: ${frontLink(lot, (b as SentBudget).publicUrl)}` : '';
+    lot.note(`Orçamento ${i + 1} (${state})`, `${describeBudget(b)}${link}`, { for: opts?.for?.[i] });
   });
 }
 
@@ -437,17 +449,21 @@ export interface EventSlot {
   fixedDate?: boolean;
   /** Categoria do orçamento: a festa herda as tarefas do modelo dela no aceite. Omitida = sem categoria. */
   eventCategoryId?: string;
+  /** Cliente da festa; omitido = o do cadastro do lote, na ordem. */
+  client?: { id: string; name: string };
 }
 
 /** Uma festa já ACEITA pelo cliente (orçamento enviado e aceito) em cada horário dado. */
 export async function acceptedEventsAt(lot: Lot, slots: EventSlot[]): Promise<SeededEvent[]> {
   const [cs, acts] = [await clients(lot), await activities(lot)];
+  // mais festas que locais: os locais se repetem na ordem
   const venues = lot.rng.take(VENUES, slots.length);
   const out: SeededEvent[] = [];
   for (let i = 0; i < slots.length; i++) {
     const slot = slots[i]!;
     const date = slot.fixedDate ? slot.date : lot.freeDay(slot.date);
-    const client = cs[i % cs.length]!;
+    const client = slot.client ?? cs[i % cs.length]!;
+    const venue = venues[i % venues.length]!;
     const activity = slot.activity ?? acts[i % acts.length]!;
     const accepted = await setupAcceptedEvent(lot.api, {
       clientId: client.id,
@@ -455,7 +471,7 @@ export async function acceptedEventsAt(lot: Lot, slots: EventSlot[]): Promise<Se
       budget: {
         eventDate: date,
         childrenCount: 10 + i * 5,
-        eventLocation: venues[i]!,
+        eventLocation: venue,
         ...(slot.startTime ? { startTime: slot.startTime, endTime: slot.endTime } : {}),
         ...(slot.eventCategoryId ? { eventCategoryId: slot.eventCategoryId } : {}),
       },
@@ -467,7 +483,7 @@ export async function acceptedEventsAt(lot: Lot, slots: EventSlot[]): Promise<Se
       clientId: client.id,
       clientName: client.name,
       eventDate: date,
-      venue: venues[i]!,
+      venue,
       activityName: activity.name,
       total: summary.eventTotal,
     });
@@ -475,29 +491,17 @@ export async function acceptedEventsAt(lot: Lot, slots: EventSlot[]): Promise<Se
   return out;
 }
 
-/** Três festas aceitas, uma por semana a partir de `firstDay` dias à frente. */
-export function acceptedEvents(lot: Lot, firstDay = 15): Promise<SeededEvent[]> {
-  const slots = Array.from({ length: RECORDS_PER_FLOW }, (_, i) => ({ date: dayPlus(firstDay + i * 7 + lot.rng.int(0, 3)) }));
+/** `count` festas aceitas (padrão 3), uma por semana a partir de `firstDay` dias à frente. */
+export function acceptedEvents(lot: Lot, firstDay = 15, count = RECORDS_PER_FLOW): Promise<SeededEvent[]> {
+  const slots = Array.from({ length: count },(_, i) => ({ date: dayPlus(firstDay + i * 7 + lot.rng.int(0, 3)) }));
   return acceptedEventsAt(lot, slots);
 }
 
-/** Três festas aceitas no MESMO fim de semana: duas no sábado (manhã e tarde) e uma no domingo. */
-export function weekendEvents(lot: Lot): Promise<SeededEvent[]> {
-  // sábado com pelo menos 2 dias de folga: a validade do orçamento vai até a véspera da festa
-  let toSaturday = (6 - new Date().getDay() + 7) % 7;
-  if (toSaturday < 2) toSaturday += 7;
-  return acceptedEventsAt(lot, [
-    { date: dayPlus(toSaturday), startTime: '09:00', endTime: '12:00', fixedDate: true },
-    { date: dayPlus(toSaturday), startTime: '15:00', endTime: '18:00', fixedDate: true },
-    { date: dayPlus(toSaturday + 1), startTime: '14:00', endTime: '18:00', fixedDate: true },
-  ]);
-}
-
 /** Três festas aceitas cuja atividade usa material: a lista de materiais da festa nasce preenchida. */
-export async function checklistEvents(lot: Lot): Promise<Array<SeededEvent & { productName: string }>> {
+export async function checklistEvents(lot: Lot): Promise<Array<SeededEvent & { productName: string; activityId: string }>> {
   const prods = await products(lot);
   const names = lot.rng.take(ACTIVITY_NAMES, RECORDS_PER_FLOW);
-  const slots: EventSlot[] = [];
+  const slots: Array<EventSlot & { activity: Named }> = [];
   for (let i = 0; i < RECORDS_PER_FLOW; i++) {
     const name = `${names[i]!} com material ${lot.id}`;
     const created = await apiCreateActivity(lot.api, {
@@ -507,7 +511,7 @@ export async function checklistEvents(lot: Lot): Promise<Array<SeededEvent & { p
     slots.push({ date: dayPlus(16 + i * 7), activity: { id: created.id, name } });
   }
   const events = await acceptedEventsAt(lot, slots);
-  return events.map((e, i) => ({ ...e, productName: prods[i]!.name }));
+  return events.map((e, i) => ({ ...e, productName: prods[i]!.name, activityId: slots[i]!.activity.id }));
 }
 
 /** Tarefas do modelo da categoria `taskCategory`; `team` = a equipe vê e marca no Portal. */
@@ -534,20 +538,26 @@ export function taskCategory(lot: Lot): Promise<Named> {
   });
 }
 
-/** Três festas aceitas na categoria `taskCategory`, cada uma com as tarefas do modelo. */
-export async function taskEvents(lot: Lot, firstDay = 75): Promise<SeededEvent[]> {
+/** `count` festas aceitas (padrão 3) na categoria `taskCategory`, cada uma com as tarefas do modelo. */
+export async function taskEvents(lot: Lot, firstDay = 75, count = RECORDS_PER_FLOW): Promise<SeededEvent[]> {
   const category = await taskCategory(lot);
-  const slots: EventSlot[] = Array.from({ length: RECORDS_PER_FLOW }, (_, i) => ({
+  const slots: EventSlot[] = Array.from({ length: count }, (_, i) => ({
     date: dayPlus(firstDay + i * 7 + lot.rng.int(0, 3)),
     eventCategoryId: category.id,
   }));
   return acceptedEventsAt(lot, slots);
 }
 
-export function noteEvents(lot: Lot, state: string, list: SeededEvent[], extra: (e: SeededEvent, i: number) => string = () => ''): void {
+export function noteEvents(
+  lot: Lot,
+  state: string,
+  list: SeededEvent[],
+  extra: (e: SeededEvent, i: number) => string = () => '',
+  opts?: NotesFor,
+): void {
   list.forEach((e, i) => {
     const more = extra(e, i);
-    lot.note(`Festa ${i + 1} (${state})`, `${describeEvent(e)}${more ? ` · ${more}` : ''}`);
+    lot.note(`Festa ${i + 1} (${state})`, `${describeEvent(e)}${more ? ` · ${more}` : ''}`, { for: opts?.for?.[i] });
   });
 }
 
@@ -571,7 +581,7 @@ export async function paidEvents(lot: Lot): Promise<Array<{ id: string; clientNa
     const paid = await setupPaidEvent(lot.api, {
       clientId: cs[i]!.id,
       activityIds: [acts[i]!.id],
-      budget: { eventDate: dayPlus(40 + i * 7), eventLocation: lot.rng.pick(VENUES) },
+      budget: { eventDate: lot.freeDay(dayPlus(40 + i * 7)), eventLocation: lot.rng.pick(VENUES) },
     });
     out.push({ id: paid.eventId, clientName: cs[i]!.name, total: paid.total });
   }
@@ -592,13 +602,27 @@ export async function staffEvents(lot: Lot, events: SeededEvent[]): Promise<stri
   return lines;
 }
 
+const templateCount = new Map<string, number>();
+
+/**
+ * O nome do modelo de contrato ativo que a carga cria (`apiCreateActiveContractTemplate`,
+ * `setupDraftContract`) na empresa de id `companyId` (o do lote ou o da empresa
+ * própria): "Contrato padrão <id>", e do segundo em diante "Contrato padrão <id> (N)",
+ * para quem testa achar cada um no "Template" do "Gerar contrato".
+ */
+export function contractTemplateName(companyId: string): string {
+  const n = (templateCount.get(companyId) ?? 0) + 1;
+  templateCount.set(companyId, n);
+  return n === 1 ? `Contrato padrão ${companyId}` : `Contrato padrão ${companyId} (${n})`;
+}
+
 /** Três contratos em rascunho, cada um numa festa aceita própria, com modelo e cláusula ativos. */
 export async function draftContracts(lot: Lot): Promise<Array<{ contractId: string; eventId: string }>> {
   // O setupDraftContract liga a assinatura digital por SQL, sem invalidar o cache de entitlements.
   await feature(lot, 'feature_digital_signature');
   const out: Array<{ contractId: string; eventId: string }> = [];
   for (let i = 0; i < RECORDS_PER_FLOW; i++) {
-    const c = await setupDraftContract(lot.api, lot.company.tenantId);
+    const c = await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id));
     out.push({ contractId: c.contractId, eventId: c.eventId });
   }
   return out;
@@ -626,110 +650,10 @@ export async function reservedRentals(lot: Lot, events: SeededEvent[] = []): Pro
   return out;
 }
 
-export interface EquipmentBudget extends SentBudget {
-  equipment: string;
-}
-
-/**
- * Orçamento com brinquedo (FC-20, Etapas 325 e 326): dois tipos com unidades
- * (3 camas elásticas com caução e 1 piscina de bolinhas, os dois sem passo de
- * preparação) e três orçamentos ENVIADOS com equipamento e endereço da festa,
- * em semanas diferentes. O terceiro pede 2 piscinas, uma a mais do que existe:
- * no aceite, a locação nasce em rascunho e os gestores recebem o aviso de falta.
- */
-export async function equipmentBudgets(lot: Lot): Promise<{ types: string[]; budgets: EquipmentBudget[] }> {
-  await feature(lot, 'feature_equipment_rental');
-  const [cs, acts] = [await clients(lot), await activities(lot)];
-  const bedName = `Cama elástica ${lot.id}`;
-  const poolName = `Piscina de bolinhas ${lot.id}`;
-  const bed = await apiCreateEquipmentType(lot.api, { name: bedName, depositAmount: 300 });
-  const pool = await apiCreateEquipmentType(lot.api, { name: poolName });
-  const bedCodes: string[] = [];
-  for (let i = 0; i < RECORDS_PER_FLOW; i++) bedCodes.push((await apiCreateEquipmentUnit(lot.api, bed.id)).assetCode);
-  const poolCode = (await apiCreateEquipmentUnit(lot.api, pool.id)).assetCode;
-  const plans = [
-    { lines: [{ equipmentTypeId: bed.id, quantity: 2 }], label: `2x ${bedName}` },
-    { lines: [{ equipmentTypeId: bed.id, quantity: 2 }], label: `2x ${bedName}` },
-    {
-      lines: [{ equipmentTypeId: bed.id, quantity: 1 }, { equipmentTypeId: pool.id, quantity: 2 }],
-      label: `1x ${bedName} e 2x ${poolName} (só 1 piscina cadastrada: falta 1 no aceite)`,
-    },
-  ];
-  const venues = lot.rng.take(VENUES, RECORDS_PER_FLOW);
-  const budgets: EquipmentBudget[] = [];
-  for (let i = 0; i < RECORDS_PER_FLOW; i++) {
-    const eventDate = lot.freeDay(dayPlus(30 + i * 7 + lot.rng.int(0, 3)));
-    const created = await apiCreateBudget(lot.api, {
-      clientId: cs[i]!.id,
-      activityIds: [acts[i]!.id],
-      eventDate,
-      childrenCount: 10 + i * 5,
-      eventLocation: venues[i]!,
-      address: randomAddress(lot.rng),
-      equipmentLines: plans[i]!.lines,
-    });
-    const sent = await apiSendBudget(lot.api, created.id);
-    budgets.push({
-      id: created.id,
-      clientName: cs[i]!.name,
-      eventDate,
-      venue: venues[i]!,
-      activityName: acts[i]!.name,
-      publicUrl: sent.publicUrl,
-      equipment: plans[i]!.label,
-    });
-  }
-  return {
-    types: [
-      `${bedName}: ${bedCodes.length} unidades (${bedCodes.join(', ')}), caução de R$ 300,00 por unidade`,
-      `${poolName}: 1 unidade (${poolCode}), sem caução`,
-    ],
-    budgets,
-  };
-}
-
-/**
- * Giro e limpeza da volta (FC-21, Etapas 324 e 327): um tipo com giro de 24 h
- * e "Higienizar na volta", sem passo de preparação, com 3 unidades. Para cada
- * unidade, uma locação EM USO (já saiu, com a inspeção de saída) e a próxima
- * locação da mesma unidade RESERVADA 3 dias depois: a volta da primeira abre a
- * limpeza, e a saída da segunda fica travada até alguém concluir.
- */
-export async function rentalsWithReturnCleaning(lot: Lot): Promise<{
-  typeName: string;
-  pairs: Array<{ assetCode: string; clientName: string; inUseNumber: string; inUseDate: string; nextNumber: string; nextDate: string }>;
-}> {
-  await feature(lot, 'feature_equipment_rental');
-  const cs = await clients(lot);
-  const typeName = `Castelo inflável ${lot.id}`;
-  const type = await apiCreateEquipmentType(lot.api, { name: typeName, turnaroundHours: 24, requiresReturnCleaning: true });
-  const pairs: Array<{ assetCode: string; clientName: string; inUseNumber: string; inUseDate: string; nextNumber: string; nextDate: string }> = [];
-  for (let i = 0; i < RECORDS_PER_FLOW; i++) {
-    const unit = await apiCreateEquipmentUnit(lot.api, type.id);
-    const inUseDate = dayPlus(2 + i * 7);
-    const inUse = await apiCreateRental(lot.api, { clientId: cs[i]!.id, deliveryDate: inUseDate, unitIds: [unit.id] });
-    await apiTransitionRental(lot.api, inUse.id, 'Reserved', 'Confirmed', 'Preparing');
-    await assertOk(await inspectRentalBatch(lot.api, inUse.id, { type: 'Outbound' }), 'inspeção de saída');
-    await apiTransitionRental(lot.api, inUse.id, 'Dispatched', 'Delivered', 'InUse');
-    const nextDate = dayPlus(5 + i * 7);
-    const next = await apiCreateRental(lot.api, { clientId: cs[(i + 1) % cs.length]!.id, deliveryDate: nextDate, unitIds: [unit.id] });
-    await apiTransitionRental(lot.api, next.id, 'Reserved');
-    pairs.push({
-      assetCode: unit.assetCode,
-      clientName: cs[i]!.name,
-      inUseNumber: inUse.rentalNumber,
-      inUseDate,
-      nextNumber: next.rentalNumber,
-      nextDate,
-    });
-  }
-  return { typeName, pairs };
-}
-
-/** Três ações comunitárias (evento sem cobrança) já confirmadas. */
-export async function communityEvents(lot: Lot): Promise<Array<{ eventId: string; eventDate: string }>> {
+/** `count` ações comunitárias (evento sem cobrança; padrão 3, no máximo 3) já confirmadas. */
+export async function communityEvents(lot: Lot, count = RECORDS_PER_FLOW): Promise<Array<{ eventId: string; eventDate: string }>> {
   const out: Array<{ eventId: string; eventDate: string }> = [];
-  for (let i = 0; i < RECORDS_PER_FLOW; i++) {
+  for (let i = 0; i < count; i++) {
     const eventDate = dayPlus(18 + i * 7);
     const acts = await activities(lot);
     const c = await setupCommunityEvent(lot.api, { eventDate, activityIds: [acts[i]!.id] });
@@ -750,17 +674,6 @@ export async function publicEvents(lot: Lot): Promise<Array<{ id: string; title:
     await apiCreateTicketType(lot.api, event.id, { name: 'Pulseira criança', price: 30 + i * 10 });
     const link = await apiCreateTicketSaleLink(lot.api, event.id);
     out.push({ id: event.id, title, eventDate, saleUrl: link.url });
-  }
-  return out;
-}
-
-/** Três festas ao ar livre marcadas para AMANHÃ (o dia em que o clima de teste prevê chuva). */
-export async function rainParties(lot: Lot): Promise<Array<{ eventId: string; clientName: string }>> {
-  const cs = await clients(lot);
-  const out: Array<{ eventId: string; clientName: string }> = [];
-  for (let i = 0; i < RECORDS_PER_FLOW; i++) {
-    const party = await setupRainParty(lot.api, { clientId: cs[i]!.id });
-    out.push({ eventId: party.eventId, clientName: cs[i]!.name });
   }
   return out;
 }
@@ -812,7 +725,8 @@ export async function leads(lot: Lot, desiredFirstDay?: number): Promise<SeededL
 
 /** Uma despesa em cada festa dada e três despesas da empresa, no mês corrente. */
 export async function expenses(lot: Lot, events: SeededEvent[]): Promise<string[]> {
-  const today = dayPlus(0);
+  // "Hoje" no fuso da empresa: o relatório do mês compara pelo dia dela, e o dayPlus é UTC.
+  const today = tenantDayPlus(0);
   const lines: string[] = [];
   const categories = ['Transporte', 'Lanche', 'Material'];
   for (let i = 0; i < events.length; i++) {
@@ -832,76 +746,79 @@ export async function formLinks(lot: Lot, events: SeededEvent[]): Promise<string
   return out;
 }
 
-/** Três orçamentos ENVIADOS de festa de dois dias (começa num dia e termina no seguinte). */
-export async function multiDaySentBudgets(lot: Lot): Promise<SentBudget[]> {
-  const [cs, acts] = [await clients(lot), await activities(lot)];
-  const venues = lot.rng.take(VENUES, RECORDS_PER_FLOW);
-  const out: SentBudget[] = [];
-  for (let i = 0; i < RECORDS_PER_FLOW; i++) {
-    const eventDate = dayPlus(30 + i * 7);
-    const created = await apiCreateBudget(lot.api, {
-      clientId: cs[i]!.id,
-      activityIds: [acts[i]!.id],
-      eventDate,
-      eventEndDate: dayPlus(31 + i * 7),
-      eventLocation: venues[i]!,
+const CLAUSE_TITLES = ['Cancelamento e remarcação', 'Uso de imagem', 'Responsabilidade por danos', 'Forma de pagamento', 'Horário e duração'];
+
+/** Cláusulas com a primeira versão ativa, com o título sorteado seguido de `suffix`, na empresa de `api`. */
+async function createClauses(lot: Lot, api: APIRequestContext, count: number, suffix: string): Promise<Named[]> {
+  const titles = lot.rng.take(CLAUSE_TITLES, count);
+  const out: Named[] = [];
+  for (let i = 0; i < titles.length; i++) {
+    const title = `${titles[i]!} ${suffix}`;
+    const body = `Cláusula de ${titles[i]!.toLowerCase()} usada na massa de teste.`;
+    const res = await api.post('/api/clauses', {
+      // `applicableTo` é flags e o DTO recebe o número (1 = pessoa física)
+      data: { title, category: 'Geral', applicableTo: 1, isRequired: false, suggestedOrder: i + 1, bodyHtml: `<p>${body}</p>`, bodyPlain: body },
     });
-    const sent = await apiSendBudget(lot.api, created.id);
-    out.push({ id: created.id, clientName: cs[i]!.name, eventDate, venue: venues[i]!, activityName: acts[i]!.name, publicUrl: sent.publicUrl });
+    await assertOk(res, 'criar cláusula');
+    const clause = await readJson<{ id: string }>(res);
+    const version = await api.post(`/api/clauses/${clause.id}/versions`, { data: { bodyHtml: `<p>${body}</p>`, bodyPlain: body } });
+    await assertOk(version, 'emitir versão da cláusula');
+    const issued = await readJson<{ id?: string; versionId?: string }>(version);
+    await assertOk(await api.post(`/api/clauses/${clause.id}/versions/${issued.id ?? issued.versionId}/activate`), 'ativar versão da cláusula');
+    out.push({ id: clause.id, name: title });
   }
   return out;
 }
 
 /** Três cláusulas na biblioteca, cada uma com a primeira versão ativa. */
 export function clauses(lot: Lot): Promise<Named[]> {
-  return lot.once('clauses', async () => {
-    const titles = lot.rng.take(['Cancelamento e remarcação', 'Uso de imagem', 'Responsabilidade por danos', 'Forma de pagamento', 'Horário e duração'], RECORDS_PER_FLOW);
-    const out: Named[] = [];
-    for (let i = 0; i < titles.length; i++) {
-      const title = `${titles[i]!} ${lot.id}`;
-      const body = `Cláusula de ${titles[i]!.toLowerCase()} usada na massa de teste.`;
-      const res = await lot.api.post('/api/clauses', {
-        // `applicableTo` é flags e o DTO recebe o número (1 = pessoa física)
-        data: { title, category: 'Geral', applicableTo: 1, isRequired: false, suggestedOrder: i + 1, bodyHtml: `<p>${body}</p>`, bodyPlain: body },
-      });
-      await assertOk(res, 'criar cláusula');
-      const clause = await readJson<{ id: string }>(res);
-      const version = await lot.api.post(`/api/clauses/${clause.id}/versions`, { data: { bodyHtml: `<p>${body}</p>`, bodyPlain: body } });
-      await assertOk(version, 'emitir versão da cláusula');
-      const issued = await readJson<{ id?: string; versionId?: string }>(version);
-      await assertOk(await lot.api.post(`/api/clauses/${clause.id}/versions/${issued.id ?? issued.versionId}/activate`), 'ativar versão da cláusula');
-      out.push({ id: clause.id, name: title });
-    }
-    return out;
-  });
+  return lot.once('clauses', () => createClauses(lot, lot.api, RECORDS_PER_FLOW, lot.id));
+}
+
+/**
+ * Cláusulas próprias de um fluxo (Etapa 566), com o `tag` no título: o cenário
+ * que edita, versiona ou arquiva não mexe nas compartilhadas, que os modelos e
+ * contratos dos outros fluxos usam. `api` = a empresa (a do lote, por padrão).
+ */
+export function ownClauses(lot: Lot, tag: string, count: number, api: APIRequestContext = lot.api): Promise<Named[]> {
+  return createClauses(lot, api, count, `${tag} ${lot.id}`);
 }
 
 /** Três modelos de contrato em rascunho, cada um já com uma cláusula da biblioteca. */
 export function contractTemplates(lot: Lot): Promise<Named[]> {
-  return lot.once('contractTemplates', async () => {
-    const library = await clauses(lot);
-    const layouts = await lot.api.get('/api/contract-layouts');
-    await assertOk(layouts, 'listar layouts de contrato');
-    const body = (await layouts.json()) as { data?: Array<{ key: string }> | { items: Array<{ key: string }> } } | Array<{ key: string }>;
-    const list = Array.isArray(body) ? body : Array.isArray(body.data) ? body.data : (body.data?.items ?? []);
-    const layoutKey = list[0]?.key;
-    if (!layoutKey) throw new Error('Catálogo de layouts de contrato vazio');
-    const out: Named[] = [];
-    for (let i = 0; i < RECORDS_PER_FLOW; i++) {
-      const name = `Contrato de festa ${i + 1} ${lot.id}`;
-      const res = await lot.api.post('/api/contract-templates', {
-        data: { name, description: 'Modelo da massa de teste', type: 'ClientIndividual', layoutKey, header: 'Contrato de prestação de serviços', footer: lot.company.name, showLogo: true },
-      });
-      await assertOk(res, 'criar modelo de contrato');
-      const template = await readJson<{ id: string }>(res);
-      await assertOk(
-        await lot.api.put(`/api/contract-templates/${template.id}/clauses`, { data: { clauses: [{ clauseId: library[i]!.id, order: 1 }] } }),
-        'vincular cláusula ao modelo',
-      );
-      out.push({ id: template.id, name });
-    }
-    return out;
-  });
+  return lot.once('contractTemplates', async () => createTemplates(lot, lot.api, await clauses(lot), 'Contrato de festa', lot.company.name));
+}
+
+/**
+ * Modelos de contrato próprios de um fluxo (Etapa 566), em rascunho, cada um com
+ * uma cláusula própria, com o `tag` no nome. `api` = a empresa (a do lote, por padrão).
+ */
+export async function ownContractTemplates(lot: Lot, tag: string, count: number, api: APIRequestContext = lot.api): Promise<Named[]> {
+  return createTemplates(lot, api, await ownClauses(lot, tag, count, api), `Modelo ${tag}`, 'Empresa da massa');
+}
+
+async function createTemplates(lot: Lot, api: APIRequestContext, library: Named[], prefix: string, footer: string): Promise<Named[]> {
+  const layouts = await api.get('/api/contract-layouts');
+  await assertOk(layouts, 'listar layouts de contrato');
+  const body = (await layouts.json()) as { data?: Array<{ key: string }> | { items: Array<{ key: string }> } } | Array<{ key: string }>;
+  const list = Array.isArray(body) ? body : Array.isArray(body.data) ? body.data : (body.data?.items ?? []);
+  const layoutKey = list[0]?.key;
+  if (!layoutKey) throw new Error('Catálogo de layouts de contrato vazio');
+  const out: Named[] = [];
+  for (let i = 0; i < library.length; i++) {
+    const name = `${prefix} ${i + 1} ${lot.id}`;
+    const res = await api.post('/api/contract-templates', {
+      data: { name, description: 'Modelo da massa de teste', type: 'ClientIndividual', layoutKey, header: 'Contrato de prestação de serviços', footer, showLogo: true },
+    });
+    await assertOk(res, 'criar modelo de contrato');
+    const template = await readJson<{ id: string }>(res);
+    await assertOk(
+      await api.put(`/api/contract-templates/${template.id}/clauses`, { data: { clauses: [{ clauseId: library[i]!.id, order: 1 }] } }),
+      'vincular cláusula ao modelo',
+    );
+    out.push({ id: template.id, name });
+  }
+  return out;
 }
 
 /**
@@ -929,21 +846,523 @@ export function whatsappChannel(lot: Lot): Promise<string> {
 }
 
 /** Duas outras empresas no banco, para o painel da plataforma ter o que listar e para provar isolamento. */
-export function extraCompanies(lot: Lot): Promise<Array<{ name: string; email: string; password: string }>> {
+export function extraCompanies(lot: Lot): Promise<Array<{ name: string; email: string; password: string; tenantId: string }>> {
   return lot.once('extraCompanies', async () => {
-    const out: Array<{ name: string; email: string; password: string }> = [];
+    const out: Array<{ name: string; email: string; password: string; tenantId: string }> = [];
     for (let i = 1; i <= 2; i++) {
       const [owner] = randomPeople(lot.rng, lot.id, 1, `outra${i}`);
       const name = randomCompanyName(lot.rng, `${lot.id}-${i}`);
       const anon = await createApiContext();
+      let tenantId: string;
       try {
-        await signupAndConfirm(anon, { companyName: name, adminName: owner!.name, adminEmail: owner!.email, adminPassword: LOT_PASSWORD });
+        ({ tenantId } = await signupAndConfirm(anon, { companyName: name, adminName: owner!.name, adminEmail: owner!.email, adminPassword: LOT_PASSWORD }));
       } finally {
         await anon.dispose();
       }
       lot.addLogin({ role: `Dono de OUTRA empresa: ${name}`, url: `${lot.frontUrl}/auth/login`, email: owner!.email, password: LOT_PASSWORD, note: 'não pode ver nada da empresa do lote' });
-      out.push({ name, email: owner!.email, password: LOT_PASSWORD });
+      out.push({ name, email: owner!.email, password: LOT_PASSWORD, tenantId });
     }
     return out;
   });
+}
+
+// ──────────────── estados que os cenários pedem (Etapa 362, PLANO-COBERTURA-DOS-CENARIOS-DE-TESTE §4 regra 3) ────────────────
+
+/** Etapa 305 — o líder confirmado e a festa iniciada (`InProgress`). */
+export async function startParty(lot: Lot, eventId: string, leaderId: string): Promise<void> {
+  await apiConfirmCollaborator(lot.api, eventId, leaderId);
+  await apiStartEvent(lot.api, eventId);
+}
+
+/** Etapa 305 — encerra a festa iniciada e recua o `CompletedAt`, que o fim grava com a hora de agora. */
+export async function completePartyDaysAgo(lot: Lot, eventId: string, days: number): Promise<void> {
+  await apiCompleteEvent(lot.api, eventId);
+  const safeId = eventId.replace(/'/g, "''");
+  execSql(`UPDATE "Events" SET "CompletedAt" = "CompletedAt" - interval '${Math.trunc(days)} days' WHERE "Id" = '${safeId}';`);
+}
+
+/** Três festas aceitas já CONCLUÍDAS: o primeiro colaborador do lote como líder, iniciadas e encerradas há 2 dias. */
+export async function completedEvents(lot: Lot, firstDay = 25): Promise<SeededEvent[]> {
+  const leader = (await collaborators(lot))[0]!;
+  const events = await acceptedEvents(lot, firstDay);
+  for (const e of events) {
+    await apiAssignCollaborator(lot.api, e.id, leader.id, { isLeader: true });
+    await startParty(lot, e.id, leader.id);
+    await completePartyDaysAgo(lot, e.id, 2);
+  }
+  return events;
+}
+
+/**
+ * Três festas aceitas, sem pagamento, com UMA parcela do valor total que vence
+ * em `dueInDays` dias a partir do dia da carga no fuso da empresa (negativo =
+ * já vencida). O back aceita vencimento no passado e recalcula o status na
+ * criação (`RecomputeStatus`): a parcela vencida já nasce `Overdue`, como no spec FC-04.
+ */
+export async function installmentDueEvents(lot: Lot, dueInDays: number): Promise<Array<SeededEvent & { dueDate: string }>> {
+  const events = await acceptedEvents(lot);
+  const dueDate = tenantDayPlus(dueInDays);
+  const out: Array<SeededEvent & { dueDate: string }> = [];
+  for (const e of events) {
+    await apiCreatePaymentPlan(lot.api, e.id, [{ order: 1, label: 'Parcela única', expectedAmount: e.total, dueDate }]);
+    out.push({ ...e, dueDate });
+  }
+  return out;
+}
+
+/** Um orçamento enviado que já tem 3 pedidos de ajuste do cliente sem resposta (o quarto é recusado). */
+export async function budgetWithOpenChangeRequests(lot: Lot): Promise<SentBudget> {
+  const [budget] = await sentBudgets(lot, 60);
+  const token = extractTokenFromPublicUrl(budget!.publicUrl);
+  const publicApi = await createPublicApiContext();
+  try {
+    for (let i = 1; i <= 3; i++) {
+      const res = await publicApi.post(`/api/public/budgets/${token}/change-requests`, {
+        data: { clientName: budget!.clientName, message: `Pedido de ajuste ${i} da massa: dá para mudar o horário?` },
+      });
+      await assertOk(res, `POST change-requests ${i} (massa)`);
+    }
+  } finally {
+    await publicApi.dispose();
+  }
+  return budget!;
+}
+
+/** Um orçamento enviado e depois CANCELADO pela empresa (o link do cliente deixa de valer). */
+export async function cancelledBudget(lot: Lot): Promise<SentBudget> {
+  const [budget] = await sentBudgets(lot, 65);
+  await apiCancelBudget(lot.api, budget!.id);
+  return budget!;
+}
+
+/** Três usuários de perfil Gestor JÁ BLOQUEADOS (`PUT /api/users/{id}/status`), com login e senha. */
+export async function blockedUsers(lot: Lot): Promise<SeededLogin[]> {
+  const out: SeededLogin[] = [];
+  for (let i = 1; i <= RECORDS_PER_FLOW; i++) {
+    const user = seedUserWithRoleDirect({ tenantId: lot.company.tenantId, role: 'Manager', emailPrefix: `bloqueado${i}.${lot.id}` });
+    const list = await lot.api.get('/api/users?pageSize=100');
+    await assertOk(list, 'GET /api/users (massa)');
+    const row = (await unwrapList<{ id: string; email: string }>(list)).find((u) => u.email.toLowerCase() === user.email.toLowerCase());
+    if (!row) throw new Error(`usuário ${user.email} fora da lista de usuários`);
+    await assertOk(await lot.api.put(`/api/users/${row.id}/status`, { data: { status: 'Blocked' } }), 'PUT /api/users/{id}/status (massa)');
+    out.push({ role: 'Gestor (bloqueado)', email: user.email, password: user.password });
+  }
+  return out;
+}
+
+/** API autenticada como o dono de outra empresa (`extraCompanies`, `companyAccounts`); quem chama a descarta. */
+export async function extraCompanyApi(company: { email: string; password: string }): Promise<APIRequestContext> {
+  const anon = await createApiContext();
+  const { accessToken } = await loginViaApi(anon, company.email, company.password).finally(() => anon.dispose());
+  return createBearerApiContext(accessToken);
+}
+
+/** A outra empresa com dados (`otherCompanyWithData`): login do dono e os ids do que ela já tem. */
+export interface OtherCompany {
+  name: string;
+  email: string;
+  password: string;
+  tenantId: string;
+  eventId: string;
+  budgetId: string;
+  clientId: string;
+  activityId: string;
+  contractBudgetUrls: string[];
+}
+
+/**
+ * A primeira das `extraCompanies` COM dados: configuração inicial concluída,
+ * uma festa aceita (com o cliente e a atividade dela) e, com o contrato no
+ * aceite ligado e um modelo padrão da categoria, dois orçamentos enviados
+ * nessa categoria. É outra empresa para a empresa do lote não passar a usar
+ * contrato no aceite (os outros fluxos do lote contam com ela sem).
+ */
+export function otherCompanyWithData(lot: Lot): Promise<OtherCompany> {
+  return lot.once('otherCompanyWithData', async () => {
+    const [company] = await extraCompanies(lot);
+    const api = await extraCompanyApi(company!);
+    try {
+      await apiCompleteOnboarding(api);
+      const accepted = await setupAcceptedEvent(api, { budget: { eventDate: dayPlus(35), eventLocation: lot.rng.pick(VENUES) } });
+      await apiSetSettingParameter(api, 'CONTRACT_AT_ACCEPTANCE', 'true');
+      const category = await apiCreateEventCategory(api, { group: 'Festa', name: `Aniversário com contrato ${lot.id}` });
+      const templateId = await apiCreateActiveContractTemplate(api, { name: contractTemplateName(`${lot.id}-1`) });
+      await assertOk(
+        await api.put(`/api/contract-templates/${templateId}/default-categories`, { data: { categoryIds: [category.id] } }),
+        'PUT default-categories (massa)',
+      );
+      const contractBudgetUrls: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const budget = await apiCreateBudget(api, {
+          clientId: accepted.clienteId,
+          activityIds: [accepted.atividadeId],
+          eventDate: dayPlus(50 + i * 7),
+          eventLocation: lot.rng.pick(VENUES),
+          eventCategoryId: category.id,
+        });
+        contractBudgetUrls.push((await apiSendBudget(api, budget.id)).publicUrl);
+      }
+      return {
+        name: company!.name,
+        email: company!.email,
+        password: company!.password,
+        tenantId: company!.tenantId,
+        eventId: accepted.eventId,
+        budgetId: accepted.orcamentoId,
+        clientId: accepted.clienteId,
+        activityId: accepted.atividadeId,
+        contractBudgetUrls,
+      };
+    } finally {
+      await api.dispose();
+    }
+  });
+}
+
+// ──────────────── um registro por cenário (Etapa 566, PLANO-COBERTURA-DOS-CENARIOS-DE-TESTE §4 regra 1) ────────────────
+
+export interface SeededAccount {
+  name: string;
+  email: string;
+  password: string;
+  /** Vazio na conta sem e-mail confirmado (o signup não devolve a empresa antes do login). */
+  tenantId: string;
+}
+
+/**
+ * Empresas NOVAS, uma por conta, fora da empresa do lote, para o cenário que
+ * consome a própria conta (confirmar o e-mail, trocar a senha, concluir o
+ * assistente, mudar a identidade). `confirmed`: e-mail confirmado (senão a conta
+ * fica aguardando o link do e-mail); `onboarded`: configuração inicial concluída.
+ * `tag` distingue o e-mail entre chamadas.
+ */
+export async function companyAccounts(lot: Lot, tag: string, count: number, opts: { confirmed: boolean; onboarded?: boolean }): Promise<SeededAccount[]> {
+  const out: SeededAccount[] = [];
+  const people = randomPeople(lot.rng, lot.id, count, tag);
+  for (let i = 0; i < people.length; i++) {
+    const owner = people[i]!;
+    const name = randomCompanyName(lot.rng, `${lot.id}-${tag}${i + 1}`);
+    const anon = await createApiContext();
+    let tenantId = '';
+    try {
+      if (opts.confirmed) {
+        ({ tenantId } = await signupAndConfirm(anon, { companyName: name, adminName: owner.name, adminEmail: owner.email, adminPassword: LOT_PASSWORD }));
+      } else {
+        const res = await anon.post('/api/auth/signup', { data: { companyName: name, userName: owner.name, email: owner.email, password: LOT_PASSWORD } });
+        await assertOk(res, 'POST /api/auth/signup (massa)');
+      }
+    } finally {
+      await anon.dispose();
+    }
+    const account = { name, email: owner.email, password: LOT_PASSWORD, tenantId };
+    if (opts.onboarded) {
+      const api = await extraCompanyApi(account);
+      await apiCompleteOnboarding(api).finally(() => api.dispose());
+    }
+    out.push(account);
+  }
+  return out;
+}
+
+/** Empresa própria de um cenário (`companyAccounts`), com a configuração inicial concluída; quem chama descarta a API. */
+export async function ownCompany(lot: Lot, tag: string): Promise<{ account: SeededAccount; api: APIRequestContext }> {
+  const [account] = await companyAccounts(lot, tag, 1, { confirmed: true, onboarded: true });
+  return { account: account!, api: await extraCompanyApi(account!) };
+}
+
+/** Uma anotação por empresa própria: o login do dono e o que a carga criou nela. */
+export function noteOwnCompany(lot: Lot, label: string, account: SeededAccount, parts: string[], noteFor?: NoteFor): void {
+  lot.note(`${label}: ${account.name}`, `Login do dono: ${account.email} · Senha: ${account.password} · ${parts.join(' · ')}`, noteFor);
+}
+
+export interface SeededInvitation {
+  email: string;
+  link: string;
+}
+
+/**
+ * Convites de Gestor na empresa do lote, um por estado pedido: `Pending` fica
+ * aguardando; `Revoked` é revogado logo depois. O link de aceite sai do token
+ * que o back devolve na stack de e2e e em desenvolvimento (`Invitation:ExposeToken`).
+ */
+export async function invitations(lot: Lot, tag: string, states: Array<'Pending' | 'Revoked'>): Promise<SeededInvitation[]> {
+  const out: SeededInvitation[] = [];
+  const people = randomPeople(lot.rng, lot.id, states.length, tag);
+  for (let i = 0; i < states.length; i++) {
+    const res = await lot.api.post('/api/invitations', { data: { email: people[i]!.email, role: 'Manager' } });
+    await assertOk(res, 'POST /api/invitations (massa)');
+    const created = await readJson<{ id: string; inviteToken: string | null }>(res);
+    if (!created.inviteToken) throw new Error('o back não devolveu o token do convite (Invitation:ExposeToken desligado)');
+    if (states[i] === 'Revoked') await assertOk(await lot.api.delete(`/api/invitations/${created.id}`), 'DELETE /api/invitations/{id} (massa)');
+    out.push({ email: people[i]!.email, link: `${lot.frontUrl}/auth/accept-invitation?token=${created.inviteToken}` });
+  }
+  return out;
+}
+
+/** O que a outra empresa tem, com o endereço da tela de cada registro (para o cenário de isolamento). */
+export interface OtherCompanyScreens {
+  company: OtherCompany;
+  screens: Record<'client' | 'activity' | 'budget' | 'event' | 'collaborator' | 'skill' | 'product' | 'package' | 'lead', string>;
+  gameName: string;
+}
+
+/**
+ * A outra empresa com dados (`otherCompanyWithData`) e, nela, um registro de
+ * cada cadastro que os cenários de isolamento citam (colaborador, habilidade,
+ * produto, pacote, brincadeira e lead, com o add-on de leads ligado nela), cada
+ * um com o endereço da tela. Cadastro: uma vez por lote.
+ */
+export function otherCompanyScreens(lot: Lot): Promise<OtherCompanyScreens> {
+  return lot.once('otherCompanyScreens', async () => {
+    const company = await otherCompanyWithData(lot);
+    const api = await extraCompanyApi(company);
+    try {
+      const [person] = randomPeople(lot.rng, lot.id, 1, 'outra.equipe');
+      const collaborator = await apiCreateCollaborator(api, { name: person!.name, email: person!.email, phone: person!.phone });
+      const skill = await apiCreateSkill(api, { name: `Habilidade da outra empresa ${lot.id}` });
+      const product = await apiCreateProduct(api, { name: `Produto da outra empresa ${lot.id}`, unitCost: 5 });
+      const pkg = await apiCreatePackage(api, { name: `Pacote da outra empresa ${lot.id}`, activityIds: [company.activityId] });
+      const gameName = `Brincadeira da outra empresa ${lot.id}`;
+      await assertOk(
+        await api.post('/api/repertoire/games', {
+          data: {
+            name: gameName, rules: 'Brincadeira da massa de teste.', minAge: 3, maxAge: 10, minChildren: 4, maxChildren: 20, durationMinutes: 10,
+            indoorSuitability: 'Indoor', energy: 'Moderate', materials: [{ productId: null, title: 'Bola', quantityMode: 'Reusable', quantity: null, unit: null }],
+          },
+        }),
+        'criar brincadeira da outra empresa',
+      );
+      enableFeatureFlagDirect(company.tenantId, 'feature_leads');
+      await apiChangeTenantPlanBySuperAdmin(company.tenantId, SIGNUP_PLAN_CODE);
+      const [leadPerson] = randomPeople(lot.rng, lot.id, 1, 'outra.lead');
+      const leadRes = await api.post('/api/leads', { data: { name: leadPerson!.name, whatsAppPhone: leadPerson!.phone, email: leadPerson!.email, source: 'WhatsApp', isRecurring: false } });
+      await assertOk(leadRes, 'criar lead da outra empresa');
+      const lead = await readJson<{ id: string }>(leadRes);
+      const app = `${lot.frontUrl}/app`;
+      return {
+        company,
+        gameName,
+        screens: {
+          client: `${app}/clients/${company.clientId}`,
+          activity: `${app}/activities/${company.activityId}`,
+          budget: `${app}/budgets/${company.budgetId}`,
+          event: `${app}/events/${company.eventId}`,
+          collaborator: `${app}/collaborators/${collaborator.id}`,
+          skill: `${app}/settings/skills/${skill.id}`,
+          product: `${app}/products/${product.id}`,
+          package: `${app}/packages/${pkg.id}`,
+          lead: `${app}/leads/${lead.id}`,
+        },
+      };
+    } finally {
+      await api.dispose();
+    }
+  });
+}
+
+export type LeadTarget = 'New' | 'InContact' | 'Qualified' | 'BudgetSent' | 'Converted' | 'Lost' | 'Discarded';
+
+const LEAD_PATH: Record<LeadTarget, string[]> = {
+  New: [],
+  InContact: ['InContact'],
+  Qualified: ['InContact', 'Qualified'],
+  BudgetSent: ['InContact', 'Qualified', 'BudgetSent'],
+  Converted: ['InContact', 'Qualified', 'BudgetSent', 'Converted'],
+  Lost: ['InContact', 'Lost'],
+  Discarded: ['Discarded'],
+};
+
+async function transitionLead(lot: Lot, id: string, target: string): Promise<void> {
+  const reason = target === 'Lost' ? 'Fechou com outra empresa' : target === 'Discarded' ? 'Contato repetido' : null;
+  await assertOk(await lot.api.post(`/api/leads/${id}/transition`, { data: { targetStatus: target, reason } }), `transição do lead para ${target} (massa)`);
+}
+
+/**
+ * Um lead por situação pedida, pelo caminho que o funil aceita
+ * (`Lead.CanTransition`). Com `budget`, o lead `Qualified` gera o orçamento
+ * (`convert-to-budget`) antes de ir a `BudgetSent`; `accepted` completa esse
+ * orçamento (atividade, crianças e um dia livre), envia e o aceita pelo link
+ * do cliente. `desiredFirstDay`: a data desejada, como no `leads`.
+ */
+export async function leadsAt(
+  lot: Lot,
+  tag: string,
+  targets: Array<{ status: LeadTarget; budget?: 'draft' | 'accepted'; clientId?: string }>,
+  desiredFirstDay?: number,
+): Promise<Array<SeededLead & { status: LeadTarget; budgetId: string | null }>> {
+  await feature(lot, 'feature_leads');
+  const people = randomPeople(lot.rng, lot.id, targets.length, tag);
+  const out: Array<SeededLead & { status: LeadTarget; budgetId: string | null }> = [];
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]!;
+    const p = people[i]!;
+    const desiredDate = desiredFirstDay === undefined ? null : dayPlus(desiredFirstDay + i * 3);
+    const res = await lot.api.post('/api/leads', {
+      data: { name: p.name, whatsAppPhone: p.phone, email: p.email, source: 'WhatsApp', isRecurring: false, ...(desiredDate ? { desiredDate, estimatedChildrenCount: 10 } : {}) },
+    });
+    await assertOk(res, 'criar lead (massa)');
+    const { id } = await readJson<{ id: string }>(res);
+    if (t.clientId) await assertOk(await lot.api.post(`/api/leads/${id}/link-client`, { data: { clientId: t.clientId } }), 'vincular cliente ao lead (massa)');
+    let budgetId: string | null = null;
+    for (const step of LEAD_PATH[t.status]) {
+      if (step === 'BudgetSent' && t.budget) {
+        const conv = await lot.api.post(`/api/leads/${id}/convert-to-budget`);
+        await assertOk(conv, 'convert-to-budget (massa)');
+        ({ budgetId } = await readJson<{ budgetId: string }>(conv));
+        if (t.budget === 'accepted') await acceptLeadBudget(lot, budgetId!);
+        const lead = await readJson<{ status: string }>(await lot.api.get(`/api/leads/${id}`));
+        if (lead.status === 'BudgetSent') continue;
+      }
+      await transitionLead(lot, id, step);
+    }
+    out.push({ id, name: p.name, phone: p.phone, desiredDate, status: t.status, budgetId });
+  }
+  return out;
+}
+
+/** Completa o rascunho que o lead gerou, envia e aceita pelo link do cliente. */
+async function acceptLeadBudget(lot: Lot, budgetId: string): Promise<void> {
+  const acts = await activities(lot);
+  await apiUpdateBudget(lot.api, budgetId, {
+    clientId: '',
+    activityIds: [acts[0]!.id],
+    eventDate: lot.freeDay(dayPlus(55 + lot.rng.int(0, 3))),
+    childrenCount: 12,
+    eventLocation: lot.rng.pick(VENUES),
+  });
+  const sent = await apiSendBudget(lot.api, budgetId);
+  const publicApi = await createPublicApiContext();
+  try {
+    await apiAcceptPublicBudget(publicApi, extractTokenFromPublicUrl(sent.publicUrl));
+  } finally {
+    await publicApi.dispose();
+  }
+}
+
+export type BudgetState = 'Draft' | 'Sent' | 'Refused' | 'Cancelled' | 'Expired' | 'LinkExpired' | 'Loss';
+
+export const BUDGET_STATE_LABEL: Record<BudgetState, string> = {
+  Draft: 'rascunho',
+  Sent: 'enviado',
+  Refused: 'recusado, com motivo',
+  Cancelled: 'cancelado depois do envio',
+  Expired: 'expirado',
+  LinkExpired: 'enviado, com a validade do link vencida',
+  Loss: 'rascunho que não cobre o custo da equipe',
+};
+
+/**
+ * Um orçamento por estado pedido, cada um num dia livre do lote e do cliente
+ * `i % 3`: `Refused` pelo `refuse` com motivo; `Cancelled` pelo `cancel`;
+ * `Expired` e `LinkExpired` com o prazo do link vencido pelo helper que já
+ * existe (`expireBudgetPublicLinkDirect`), e o `Expired` com o estado gravado
+ * como no spec 5.4 (`setBudgetStatusDirect`), porque o back não aceita validade
+ * no passado; `Loss` é um rascunho de 5 crianças com 6 pessoas na equipe a
+ * R$ 0,00 cada: o custo dos níveis passa do preço sem nível novo, que valeria
+ * para a empresa inteira e barraria o envio dos outros fluxos do lote.
+ */
+export async function budgetsIn(lot: Lot, states: BudgetState[], firstDay = 30): Promise<SentBudget[]> {
+  const [cs, acts] = [await clients(lot), await activities(lot)];
+  const out: SentBudget[] = [];
+  for (let i = 0; i < states.length; i++) {
+    const state = states[i]!;
+    const venue = lot.rng.pick(VENUES);
+    const eventDate = lot.freeDay(dayPlus(firstDay + i * 4 + lot.rng.int(0, 2)));
+    const loss = state === 'Loss';
+    const created = await apiCreateBudget(lot.api, {
+      clientId: cs[i % cs.length]!.id,
+      activityIds: [acts[i % acts.length]!.id],
+      eventDate,
+      childrenCount: loss ? 5 : 10 + (i % 3) * 5,
+      eventLocation: venue,
+      ...(loss ? { teamSize: 6, teamPricePerCollaborator: 0 } : {}),
+    });
+    let publicUrl = '';
+    if (state !== 'Draft' && !loss) {
+      publicUrl = (await apiSendBudget(lot.api, created.id)).publicUrl;
+      if (state === 'Refused') await assertOk(await lot.api.post(`/api/budgets/${created.id}/refuse`, { data: { reason: 'Cliente achou caro' } }), 'recusar orçamento (massa)');
+      if (state === 'Cancelled') await apiCancelBudget(lot.api, created.id);
+      if (state === 'Expired' || state === 'LinkExpired') expireBudgetPublicLinkDirect(created.id);
+      if (state === 'Expired') setBudgetStatusDirect(created.id, 'Expired');
+    }
+    out.push({ id: created.id, clientName: cs[i % cs.length]!.name, eventDate, venue, activityName: acts[i % acts.length]!.name, publicUrl });
+  }
+  return out;
+}
+
+/** Anota os orçamentos do `budgetsIn` com o estado de cada um e o link do cliente, quando há. */
+export function noteBudgetStates(lot: Lot, states: BudgetState[], list: SentBudget[], opts?: NotesFor): void {
+  list.forEach((b, i) => {
+    const link = b.publicUrl ? ` · link do cliente: ${frontLink(lot, b.publicUrl)}` : '';
+    lot.note(`Orçamento ${i + 1} (${BUDGET_STATE_LABEL[states[i]!]})`, `${describeBudget(b)} · ${lot.frontUrl}/app/budgets/${b.id}${link}`, { for: opts?.for?.[i] });
+  });
+}
+
+/**
+ * Colaboradores próprios do fluxo (fora do cadastro dividido), ativos, cada um
+ * com o acesso ao Portal quando `portal`. `tag` distingue o e-mail entre chamadas.
+ * `firstName` fixa o primeiro nome (o sobrenome segue sorteado), para o cenário
+ * que chama a pessoa pelo nome (Etapa 454: "a Ana", "a Bia").
+ */
+export async function ownCollaborators(lot: Lot, tag: string, specs: Array<{ portal?: boolean; firstName?: string }>): Promise<Array<Person & { id: string; login: SeededLogin | null }>> {
+  await collaborators(lot); // o nível da empresa nasce com o cadastro
+  const out: Array<Person & { id: string; login: SeededLogin | null }> = [];
+  const people = randomPeople(lot.rng, lot.id, specs.length, tag);
+  for (let i = 0; i < specs.length; i++) {
+    const drawn = people[i]!;
+    const first = specs[i]!.firstName;
+    const p = first ? { ...drawn, name: `${first} ${drawn.name.split(' ').slice(1).join(' ')}` } : drawn;
+    const created = await apiCreateCollaborator(lot.api, { name: p.name, email: p.email, phone: p.phone });
+    let login: SeededLogin | null = null;
+    if (specs[i]!.portal) {
+      const user = seedCollaboratorPortalUserDirect({ tenantId: lot.company.tenantId, collaboratorId: created.id, emailPrefix: `${tag}.${lot.id}` });
+      login = { role: 'Portal', email: user.email, password: user.password };
+    }
+    out.push({ ...p, id: created.id, login });
+  }
+  return out;
+}
+
+/** O colaborador do Portal grava a própria chave Pix (fica `Informed`); `validate` a marca como validada pelo gestor. */
+export async function setPixKey(lot: Lot, collaboratorId: string, login: SeededLogin, holder: string, validate: boolean): Promise<string> {
+  const key = randomCpf(lot.rng);
+  const portal = await extraCompanyApi(login);
+  try {
+    await assertOk(await portal.put('/api/portal/payout-profile', { data: { pixKeyType: 'Cpf', pixKeyValue: key, pixHolderName: holder } }), 'PUT /api/portal/payout-profile (massa)');
+  } finally {
+    await portal.dispose();
+  }
+  if (validate) {
+    await assertOk(
+      await lot.api.put(`/api/collaborators/${collaboratorId}/payout-profile/status`, { data: { status: 'Validated' } }),
+      'validar chave Pix (massa)',
+    );
+  }
+  return key;
+}
+
+/**
+ * Conversas de WhatsApp na empresa do lote, uma por mensagem pedida, cada uma
+ * de um número novo (que não é lead nem cliente), pelo webhook do simulador de
+ * WhatsApp da stack de e2e. `hoursAgo`: a hora da mensagem no WhatsApp (o
+ * webhook aceita a data da mensagem: mais de 24 horas = janela de resposta fechada).
+ */
+export async function inboundConversations(lot: Lot, specs: Array<{ text: string; hoursAgo?: number }>): Promise<Array<{ id: string; phone: string; url: string }>> {
+  const phoneNumberId = await whatsappChannel(lot);
+  const out: Array<{ id: string; phone: string; url: string }> = [];
+  for (const spec of specs) {
+    const phone = toE164Br(randomMobile(lot.rng));
+    const timestamp = spec.hoursAgo ? Math.floor(Date.now() / 1000) - spec.hoursAgo * 3600 : undefined;
+    await receiveInbound(phoneNumberId, phone, spec.text, { timestamp });
+    const id = await apiConversationIdByPhone(lot.api, phone);
+    out.push({ id, phone, url: `${lot.frontUrl}/app/conversations/${id}` });
+  }
+  return out;
+}
+
+/** Um cliente pessoa física próprio do fluxo, sem orçamento nem evento: o cenário que dá crédito ou muda o cliente não mexe no cadastro dividido. */
+export async function ownClient(lot: Lot, tag: string): Promise<SeededClient> {
+  const [p] = randomPeople(lot.rng, lot.id, 1, tag);
+  const created = await apiCreateClient(lot.api, { name: p!.name, email: p!.email, phone: p!.phone, document: p!.cpf });
+  return { ...p!, id: created.id };
 }

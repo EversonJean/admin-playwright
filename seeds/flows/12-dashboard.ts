@@ -1,100 +1,182 @@
-import { acceptedEvents, acceptedEventsAt, expenses, noteBudgets, noteEvents, paidEvents, roleUsers, sentBudgets } from '../lib/builders';
-import { ON_SITE_SEEDED_COMMENT, ON_SITE_SEEDED_RATING, onSiteRatingParties } from '../lib/checkout';
+import { completeEventInThePastDirect } from '../../helpers/db-helper';
+import { fakeOpenAi } from '../../helpers/fake-providers';
+import { setupAcceptedEvent } from '../../helpers/setup-flows';
+import {
+  acceptedEvents,
+  acceptedEventsAt,
+  companyAccounts,
+  expenses,
+  extraCompanyApi,
+  noteBudgets,
+  noteEvents,
+  otherCompanyWithData,
+  ownClient,
+  paidEvents,
+  RECORDS_PER_FLOW,
+  sentBudgets,
+} from '../lib/builders';
+import { checkoutCompany, ON_SITE_SEEDED_COMMENT, ON_SITE_SEEDED_RATING, onSiteRatingParties } from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
-import { Lot } from '../lib/lot';
-import { noteRoleUsers } from '../lib/notes';
-import { brDate, dayPlus } from '../lib/random';
+import { Lot, noter, NotesFor } from '../lib/lot';
+import { noteAccounts, noteCompany, noteOtherCompany, notePortalUsers, noteRoleUsers } from '../lib/notes';
+import { brDate, dayPlus, VENUES } from '../lib/random';
 
 /** Frase do aviso `FarFromUsual` na tela (o rótulo de `event-date-warning.model.ts` do front). */
 const FAR_FROM_USUAL_LABEL = 'Data bem mais distante que o normal da empresa';
 
 /**
- * Etapa 313 (12.5 e o CF da contagem no 12.1) — três festas aceitas com aviso
- * na data, ainda não conferidas. A data fica a 330 dias ou mais: acima dos 300
- * do parâmetro da empresa nova (e do p95 de qualquer lote, que só tem festas
- * de poucas semanas à frente), então o orçamento nasce com o aviso
+ * Etapa 313 (12.5 e o CF da contagem no 12.1) — `count` festas aceitas com
+ * aviso na data, ainda não conferidas. A data fica a 330 dias ou mais: acima
+ * dos 300 do parâmetro da empresa nova (e do p95 de qualquer lote, que só tem
+ * festas de poucas semanas à frente), então o orçamento nasce com o aviso
  * `FarFromUsual`; o helper do orçamento manda a ciência padrão
  * (`DEFAULT_EVENT_DATE_ACKNOWLEDGEMENT`), o orçamento grava o aviso reconhecido
  * e o aceite o copia para a festa.
  */
-export async function noteDateReviewEvents(lot: Lot): Promise<void> {
-  noteEvents(lot, 'aceita com aviso na data, a conferir', await acceptedEvents(lot, 330), () => `aviso: "${FAR_FROM_USUAL_LABEL}"`);
+export async function noteDateReviewEvents(lot: Lot, opts?: NotesFor, count = RECORDS_PER_FLOW): Promise<void> {
+  noteEvents(lot, 'aceita com aviso na data, a conferir', await acceptedEvents(lot, 330, count), () => `aviso: "${FAR_FROM_USUAL_LABEL}"`, opts);
 }
 
 /** Movimento de um mês típico: festas a receber, festas quitadas, orçamentos em aberto e despesas. */
-async function noteMonth(lot: Lot): Promise<void> {
+async function noteMonth(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
   const events = await acceptedEvents(lot);
   const lines = await expenses(lot, events);
-  noteEvents(lot, 'aceita, a receber', events, (_, i) => lines[i]!);
-  (await paidEvents(lot)).forEach((e, i) => lot.note(`Festa ${i + 1} (quitada)`, `Cliente ${e.clientName} · pago R$ ${e.total.toFixed(2).replace('.', ',')}`));
-  noteBudgets(lot, 'enviado, em aberto', await sentBudgets(lot, 45));
+  noteEvents(lot, 'aceita, a receber', events, (_, i) => lines[i]!, note.take(events.length));
+  (await paidEvents(lot)).forEach((e, i) => note(`Festa ${i + 1} (quitada)`, `Cliente ${e.clientName} · pago R$ ${e.total.toFixed(2).replace('.', ',')}`));
+  const budgets = await sentBudgets(lot, 45);
+  noteBudgets(lot, 'enviado, em aberto', budgets, note.take(budgets.length));
+}
+
+/**
+ * 12.1 CE-05: uma festa encerrada ontem em cada empresa (a da empresa do lote
+ * com um cliente próprio do fluxo), para o "Top clientes (últimos 12 meses)"
+ * ter nome nas duas. A festa não nasce no passado: nasce aceita e o helper que
+ * já existe a encerra ontem (`completeEventInThePastDirect`).
+ */
+async function pastPartyInBothCompanies(lot: Lot): Promise<{ ownClientName: string }> {
+  const client = await ownClient(lot, 'top121');
+  const [mine] = await acceptedEventsAt(lot, [{ date: dayPlus(30), client }]);
+  completeEventInThePastDirect(mine!.id, 30);
+  const other = await otherCompanyWithData(lot);
+  const api = await extraCompanyApi(other);
+  try {
+    const { eventId } = await setupAcceptedEvent(api, { clientId: other.clientId, activityIds: [other.activityId], budget: { eventDate: dayPlus(30), eventLocation: lot.rng.pick(VENUES) } });
+    completeEventInThePastDirect(eventId, 30);
+  } finally {
+    await api.dispose();
+  }
+  return { ownClientName: client.name };
 }
 
 /**
  * Etapa 298 (12.3): a avaliação do cliente no checkout chegando à Voz do
- * cliente. Festas e logins em `lib/checkout.ts` (`onSiteRatingParties`).
+ * cliente. Festas e logins em `lib/checkout.ts` (`onSiteRatingParties`,
+ * `checkoutCompany`).
  */
-async function noteOnSiteRatings(lot: Lot): Promise<void> {
-  await noteRoleUsers(lot);
+async function noteOnSiteRatings(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
+  await noteRoleUsers(lot, note.take(RECORDS_PER_FLOW));
   const { pending, rated, today } = await onSiteRatingParties(lot);
   pending.forEach((e, i) =>
-    lot.note(`Festa ${i + 1} (avaliação pendente)`, `Cliente ${e.clientName} · ${brDate(e.eventDate)} · ${e.venue} · aba "Checkout" com "Avaliação do cliente" pendente`),
+    note(`Festa ${i + 1} (avaliação pendente)`, `Cliente ${e.clientName} · ${brDate(e.eventDate)} · ${e.venue} · aba "Checkout" com "Avaliação do cliente" pendente`),
   );
-  lot.note(
-    `Festa ${pending.length + 1} (já avaliada)`,
-    `Cliente ${rated.clientName} · ${brDate(rated.eventDate)} · ${rated.venue} · "Avaliação do cliente" feita com ${ON_SITE_SEEDED_RATING} estrelas e o comentário "${ON_SITE_SEEDED_COMMENT}": na Voz do cliente, "Retornos" com o filtro "No local" mostra ${ON_SITE_SEEDED_RATING}/5`,
+  rated.forEach((e, i) =>
+    note(
+      `Festa ${pending.length + i + 1} (já avaliada)`,
+      `Cliente ${e.clientName} · ${brDate(e.eventDate)} · ${e.venue} · "Avaliação do cliente" feita com ${ON_SITE_SEEDED_RATING} estrelas e o comentário "${ON_SITE_SEEDED_COMMENT}": na Voz do cliente, "Retornos" com o filtro "No local" mostra ${ON_SITE_SEEDED_RATING}/5`,
+    ),
   );
   today.parties.forEach((e, i) =>
-    lot.note('Festa de hoje (Portal)', `Cliente ${e.clientName} · ${e.venue} · ${today.lines[i]} · "Avaliação do cliente" pendente no card "Checkout da festa" do Portal`),
+    note('Festa de hoje (Portal)', `Cliente ${e.clientName} · ${e.venue} · ${today.lines[i]} · "Avaliação do cliente" pendente no card "Checkout da festa" do Portal`),
   );
-  lot.note('Voz do cliente', 'ligada em Configurações → Central de IA (desligue lá para o caso da Voz do cliente desligada); menu "Voz do cliente"');
-  lot.note('Plano sem IA', 'esta empresa tem o add-on de IA; para a empresa sem ele, carregue um lote só do 6.20 (npm run seed -- 6.20)');
+  note('Voz do cliente', 'ligada em Configurações → Central de IA; menu "Voz do cliente"');
+}
+
+/** Uma empresa do `checkoutCompany` com o login e a festa pendente dela. */
+async function noteCheckoutCompany(lot: Lot, label: string, tag: string, withAi: boolean, opts?: NotesFor): Promise<void> {
+  const c = await checkoutCompany(lot, tag, withAi);
+  noter(lot, opts)(`${label}: ${c.account.name}`, `Login: ${c.account.email} · Senha: ${c.account.password} · festa com "Avaliação do cliente" pendente: ${lot.frontUrl}/app/events/${c.partyId}`);
 }
 
 export const dashboardSeeds: FlowSeed[] = [
   {
     flow: '12.1',
-    summary: '3 festas aceitas a receber (cada uma com despesa), 3 festas quitadas e 3 orçamentos enviados em aberto, para o painel abrir com números, e 3 festas aceitas daqui a cerca de 11 meses com aviso na data, ainda não conferidas, para a linha "3 datas para conferir" do card "Pendências".',
+    summary: '3 festas aceitas a receber (cada uma com despesa), 3 festas quitadas e 3 orçamentos enviados em aberto, para o painel abrir com números; 3 festas aceitas daqui a cerca de 11 meses com aviso na data, ainda não conferidas; uma empresa nova sem movimento; uma festa encerrada ontem de um cliente próprio do fluxo e outra na outra empresa da massa; e os acessos ao Portal do lote.',
     run: async (lot) => {
-      await noteMonth(lot);
+      noteCompany(lot, { for: ['CF-04', 'CE-03'] });
+      await noteMonth(lot, { for: [['CF-01', 'CF-02'], ['CF-01', 'CF-02'], ['CF-01', 'CF-02'], ['CF-02'], ['CF-02'], ['CF-02'], ['CF-01', 'CF-03'], ['CF-01', 'CF-03'], ['CF-01', 'CF-03']] });
       // Etapa 313 — a linha "N datas para conferir" (CF-05); a festa fica a
       // 11 meses e não muda os números do mês corrente.
-      await noteDateReviewEvents(lot);
+      await noteDateReviewEvents(lot, { for: [['CF-05'], ['CF-05'], ['CF-05']] });
+      noteAccounts(lot, 'Empresa nova, sem movimento', await companyAccounts(lot, 'nova121', 1, { confirmed: true, onboarded: true }), { for: [['CE-01', 'CE-04']] });
+      const past = await pastPartyInBothCompanies(lot);
+      lot.note(`Festa encerrada ontem: ${past.ownClientName}`, 'cliente próprio do fluxo, entra no "Top clientes (últimos 12 meses)" da empresa do lote', { for: ['CE-05'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-05'] });
+      await notePortalUsers(lot, { for: [['CE-02'], [], []] });
     },
   },
   {
     flow: '12.2',
-    summary: '3 festas aceitas a receber (cada uma com despesa), 3 festas quitadas, 3 orçamentos enviados em aberto e 3 despesas da empresa no mês, para os relatórios terem o que somar.',
-    run: noteMonth,
+    summary: '3 festas aceitas a receber (cada uma com despesa), 3 festas quitadas, 3 orçamentos enviados em aberto e 3 despesas da empresa no mês, para os relatórios terem o que somar; a outra empresa da massa com uma festa dela; e os acessos ao Portal do lote.',
+    run: async (lot) => {
+      noteCompany(lot, { for: ['CE-01', 'CE-02', 'CE-05', 'CE-07'] });
+      await noteMonth(lot, { for: [['CF-01', 'CF-04'], ['CF-01', 'CF-04'], ['CF-01', 'CF-04'], ['CF-01', 'CF-02', 'CF-03'], ['CF-01', 'CF-02', 'CF-03'], ['CF-01', 'CF-02', 'CF-03'], ['CF-01'], ['CF-01'], ['CF-01']] });
+      lot.note('Despesas da empresa', '3 lançadas hoje: Transporte R$ 100,00, Lanche R$ 150,00 e Material R$ 200,00', { for: ['CF-04'] });
+      await noteOtherCompany(lot, 'event', { for: ['CE-06'] });
+      await notePortalUsers(lot, { for: [['CE-03'], [], []] });
+    },
   },
   {
     flow: '12.3',
-    summary: '5 festas numa empresa com o checkout ligado, o add-on de IA e a "Voz do cliente" ligada na Central de IA: 3 com a "Avaliação do cliente" pendente na aba "Checkout", 1 já avaliada com 4 estrelas e comentário (o retorno "No local" aparece na Voz do cliente logo depois da carga, para refazer a avaliação ou voltá-la a pendente) e 1 festa de hoje com o líder e um colega confirmados com acesso ao Portal; e os logins de Administrador, Gestor e Financeiro.',
-    run: noteOnSiteRatings,
+    summary: '7 festas numa empresa com o checkout ligado, o add-on de IA e a "Voz do cliente" ligada na Central de IA: 3 com a "Avaliação do cliente" pendente na aba "Checkout", 3 já avaliadas com 4 estrelas e comentário (o retorno "No local" aparece na Voz do cliente logo depois da carga) e 1 festa de hoje com o líder e um colega confirmados com acesso ao Portal; o simulador da IA armado para responder erro à observação com o marcador do lote; os logins de Administrador, Gestor e Financeiro e os acessos ao Portal do lote; e 3 empresas próprias do fluxo, cada uma com o checkout ligado e uma festa pendente: duas com a IA e a "Voz do cliente" ligadas e uma sem a IA no plano.',
+    run: async (lot) => {
+      await noteOnSiteRatings(lot, { for: [[], [], [], ['CF-03'], ['CE-04'], ['CE-07'], ['CE-01'], ['CE-02'], ['CF-02'], ['CF-01'], []] });
+      // CE-04: como o spec 12.3 E19, o simulador da IA responde erro às chamadas que trazem o
+      // marcador do lote; quem testa digita a observação com ele na "Festa 2 (avaliação pendente)".
+      const aiDownComment = `a festa foi boa, IA fora ${lot.id}`;
+      await fakeOpenAi.failNext(`IA fora ${lot.id}`, 10);
+      lot.note('Observação que encontra a IA fora do ar', `na "Festa 2 (avaliação pendente)", digite em "Observação (opcional)" exatamente: ${aiDownComment} · o simulador da IA responde erro às próximas 10 análises com esse texto`, { for: ['CE-04'] });
+      await notePortalUsers(lot, { for: [['CE-05'], [], []] });
+      await noteCheckoutCompany(lot, 'Empresa para desligar a Voz do cliente', 'vdc123a', true, { for: [['CE-03']] });
+      await noteCheckoutCompany(lot, 'Empresa sem IA no plano', 'semia123', false, { for: [['CE-06']] });
+      await noteCheckoutCompany(lot, 'Outra empresa com a Voz do cliente', 'vdc123b', true, { for: [['CE-07']] });
+    },
   },
   {
     flow: '12.4',
-    summary: '3 festas aceitas pelo link do cliente e 3 festas quitadas pelo Dono, todas movimentadas na hora da carga, e os logins de Administrador, Gestor e Financeiro, para o card "Últimas atividades" do Início aparecer para quem não fez o movimento (vale por 24 horas).',
+    summary: '3 festas aceitas pelo link do cliente e 3 festas quitadas pelo Dono, todas movimentadas na hora da carga, os logins de Administrador, Gestor e Financeiro, uma empresa nova sem festa e a outra empresa da massa com uma festa aceita na carga, para o card "Últimas atividades" do Início aparecer para quem não fez o movimento (vale por 24 horas).',
     run: async (lot) => {
       // Etapa 319 — o card mostra o que OUTRA pessoa fez nas últimas 24 h: o
       // movimento é do Dono e do cliente, e quem testa entra com outro perfil.
-      await roleUsers(lot);
-      noteEvents(lot, 'aceita pelo cliente, movimentada agora', await acceptedEvents(lot, 20));
-      (await paidEvents(lot)).forEach((e, i) =>
-        lot.note(`Festa quitada ${i + 1} (pagamento registrado agora pelo Dono)`, `Cliente ${e.clientName} · pago R$ ${e.total.toFixed(2).replace('.', ',')}`),
+      await noteRoleUsers(lot, { for: [['CF-01'], ['CF-01', 'CF-02'], ['CF-01']] });
+      noteEvents(lot, 'aceita pelo cliente, movimentada agora', await acceptedEvents(lot, 20), undefined, { for: [['CF-01'], ['CF-01'], ['CF-01']] });
+      const paid = await paidEvents(lot);
+      paid.forEach((e, i) =>
+        lot.note(`Festa quitada ${i + 1} (pagamento registrado agora pelo Dono)`, `Cliente ${e.clientName} · pago R$ ${e.total.toFixed(2).replace('.', ',')}`, { for: [['CF-01', 'CF-02'], ['CF-01'], ['CF-01']][i] }),
       );
+      noteAccounts(lot, 'Empresa nova, sem festa', await companyAccounts(lot, 'nova124', 1, { confirmed: true, onboarded: true }), { for: [['CE-01']] });
+      await noteOtherCompany(lot, 'event', { for: ['CE-04'] });
     },
   },
   {
     flow: '12.5',
-    summary: '3 festas aceitas daqui a cerca de 11 meses, com o aviso "Data bem mais distante que o normal da empresa" reconhecido no orçamento e ainda não conferidas, 1 festa aceita daqui a cerca de 3 semanas sem aviso, e os logins de Administrador, Gestor e Financeiro.',
+    summary: '5 festas aceitas daqui a cerca de 11 meses, com o aviso "Data bem mais distante que o normal da empresa" reconhecido no orçamento e ainda não conferidas, 1 festa aceita daqui a cerca de 3 semanas sem aviso, os logins de Administrador, Gestor e Financeiro e, na outra empresa da massa, uma festa aceita com o mesmo aviso.',
     run: async (lot) => {
       // Etapa 313 — o card "Datas para conferir" do Início (CF-01 a CF-03),
       // a linha do Painel (CF-04) e o Financeiro, que só consulta (CE-02).
-      await noteRoleUsers(lot);
-      await noteDateReviewEvents(lot);
+      await noteRoleUsers(lot, { for: [[], [], ['CE-02']] });
+      await noteDateReviewEvents(lot, { for: [['CF-02'], ['CF-03'], ['CE-01'], ['CE-03'], ['CF-01', 'CF-04', 'CE-02']] }, 5);
       // CE-03: aceita sem aviso, fica fora da lista.
-      noteEvents(lot, 'aceita sem aviso na data', await acceptedEventsAt(lot, [{ date: dayPlus(20) }]));
+      noteEvents(lot, 'aceita sem aviso na data', await acceptedEventsAt(lot, [{ date: dayPlus(20) }]), undefined, { for: [['CE-03']] });
+      const other = await otherCompanyWithData(lot);
+      const api = await extraCompanyApi(other);
+      try {
+        const { eventId } = await setupAcceptedEvent(api, { clientId: other.clientId, activityIds: [other.activityId], budget: { eventDate: dayPlus(330), eventLocation: lot.rng.pick(VENUES) } });
+        lot.note(`Festa com aviso na outra empresa: ${other.name}`, `Login do dono: ${other.email} · Senha: ${other.password} · festa: ${lot.frontUrl}/app/events/${eventId}`, { for: ['CE-04'] });
+      } finally {
+        await api.dispose();
+      }
     },
   },
 ];

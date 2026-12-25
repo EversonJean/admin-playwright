@@ -1,26 +1,50 @@
-import { apiCreatePaymentPlan, apiGetPaymentPlan, apiGetPaymentSummary, apiRegisterPayment } from '../../helpers/api-event-flow';
-import { disableFeatureFlagDirect, execSql, setEventLocationDirect } from '../../helpers/db-helper';
+import { APIRequestContext } from '@playwright/test';
+import { apiCreateEventCategory, apiSetSettingParameter } from '../../helpers/api-entities';
+import { apiAssignCollaborator, apiCreatePaymentPlan, apiGetPaymentPlan, apiGetPaymentSummary, apiRegisterPayment } from '../../helpers/api-event-flow';
+import { disableFeatureFlagDirect, execSql, expireAddendumLinkDirect, seedUserWithRoleDirect, setEventLocationDirect } from '../../helpers/db-helper';
+import { apiCancelEvent } from '../../helpers/event-history';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { assertOk, readJson } from '../../helpers/response';
 import { apiCreateActiveContractTemplate, loginAsRole, setupAcceptedEvent, setupDraftContract } from '../../helpers/setup-flows';
-import { acceptedEvents, clauses, contractTemplates, draftContracts, feature, noteEvents, packages, roleUsers } from '../lib/builders';
+import {
+  contractTemplateName,
+  acceptedEvents,
+  clauses,
+  companyAccounts,
+  contractTemplates,
+  draftContracts,
+  extraCompanyApi,
+  feature,
+  noteEvents,
+  noteOwnCompany,
+  ownCompany,
+  otherCompanyScreens,
+  ownClauses,
+  ownCollaborators,
+  ownContractTemplates,
+  packages,
+  RECORDS_PER_FLOW,
+  roleUsers,
+  SeededAccount,
+} from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
-import { Lot, openLot } from '../lib/lot';
-import { noteCollaborators, noteNamed, notePartners } from '../lib/notes';
-import { brDate, dayPlus } from '../lib/random';
+import { frontLink, Lot, NoteFor, noter, NotesFor, openLot } from '../lib/lot';
+import { noteCollaborators, noteCompany, noteNamed, noteOtherCompany, notePartners, notePortalUsers, noteRoleUsers } from '../lib/notes';
+import { brDate, dayPlus, randomCnpj, randomMobile, VENUES } from '../lib/random';
 
-async function noteDraftContracts(lot: Lot): Promise<void> {
-  (await draftContracts(lot)).forEach((c, i) =>
-    lot.note(`Contrato ${i + 1} (rascunho)`, `gerado para uma festa aceita própria; abra pela aba Contrato da festa · identificador da festa: ${c.eventId}`),
+async function noteDraftContracts(lot: Lot, opts?: NotesFor, count = RECORDS_PER_FLOW): Promise<void> {
+  const note = noter(lot, opts);
+  (await draftContractsN(lot, count)).forEach((c, i) =>
+    note(`Contrato ${i + 1} (rascunho)`, `gerado para uma festa aceita própria; abra pela aba Contrato da festa · identificador da festa: ${c.eventId}`),
   );
 }
 
 const LEGACY_LOCATIONS = ['Salão Arco-Íris', 'Chácara Boa Vista', 'Espaço Pé de Moleque'];
 
 /** Contrato formalizado por aceite manual (massas do 8, 9.7, 9.8, 9.9, 9.12 e 9.13). */
-export async function formalizeManually(lot: Lot, contractId: string, label: string): Promise<void> {
+export async function formalizeManually(lot: Lot, contractId: string, label: string, api: APIRequestContext = lot.api): Promise<void> {
   await assertOk(
-    await lot.api.post(`/api/contracts/${contractId}/formalize-manual`, {
+    await api.post(`/api/contracts/${contractId}/formalize-manual`, {
       data: {
         signerName: 'Cliente da massa',
         channel: 'presencial',
@@ -44,8 +68,9 @@ export async function formalizeManually(lot: Lot, contractId: string, label: str
  * da festa NÃO muda (a propagação teria mudado): o roteiro só confere a lista, o
  * selo e o cancelamento.
  */
-async function noteLegacyPendingAddendums(lot: Lot): Promise<void> {
-  const contracts = await draftContracts(lot);
+async function noteLegacyPendingAddendums(lot: Lot, opts?: NotesFor, count = RECORDS_PER_FLOW): Promise<void> {
+  const note = noter(lot, opts);
+  const contracts = await draftContractsN(lot, count);
   for (const [i, c] of contracts.entries()) {
     await formalizeManually(lot, c.contractId, 'massa 9.12');
     const location = LEGACY_LOCATIONS[i % LEGACY_LOCATIONS.length]!;
@@ -59,7 +84,7 @@ async function noteLegacyPendingAddendums(lot: Lot): Promise<void> {
     execSql(
       `UPDATE "ContractAddendums" SET "EffectsStatus" = 'AppliedBeforeFormalization', "ChangeSet" = NULL WHERE "Id" = '${addendum.addendumId}'`,
     );
-    lot.note(
+    note(
       `Aditivo antigo ${i + 1} (rascunho, evento já alterado)`,
       `aditivo #${addendum.addendumNumber} do contrato formalizado de uma festa aceita própria; já mudou no evento: "Local do evento" (${location}) · identificador da festa: ${c.eventId}`,
     );
@@ -72,16 +97,18 @@ async function noteLegacyPendingAddendums(lot: Lot): Promise<void> {
  * para incluir ou substituir; e uma cláusula sem versão ativa, para a recusa da
  * escolha na biblioteca.
  */
-async function noteClauseAddendumContracts(lot: Lot): Promise<void> {
-  const contracts = await draftContracts(lot);
+async function noteClauseAddendumContracts(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
+  const contracts = await draftContractsN(lot, 4);
   for (const [i, c] of contracts.entries()) {
     await formalizeManually(lot, c.contractId, 'massa 9.7');
-    lot.note(
+    note(
       `Contrato ${i + 1} (formalizado)`,
       `uma cláusula vigente, a do modelo; abra pela aba Contrato da festa, "Cláusulas vigentes" e "Criar aditivo" · identificador da festa: ${c.eventId}`,
     );
   }
-  noteNamed(lot, 'Cláusula da biblioteca', await clauses(lot), () => 'com versão ativa; para incluir ou substituir');
+  const library = await clauses(lot);
+  noteNamed(lot, 'Cláusula da biblioteca', library, () => 'com versão ativa; para incluir ou substituir', note.take(library.length));
   const inactiveTitle = `Cláusula sem versão ativa ${lot.id}`;
   const inactiveBody = 'Cláusula da massa de teste ainda sem versão ativa.';
   await assertOk(
@@ -91,7 +118,7 @@ async function noteClauseAddendumContracts(lot: Lot): Promise<void> {
     }),
     'criar cláusula sem versão ativa (massa 9.7)',
   );
-  lot.note('Cláusula da biblioteca sem versão ativa', `"${inactiveTitle}": aparece na busca com "sem versão ativa" e é recusada na escolha`);
+  note('Cláusula da biblioteca sem versão ativa', `"${inactiveTitle}": aparece na busca com "sem versão ativa" e é recusada na escolha`);
 }
 
 const money = (value: number) => `R$ ${value.toFixed(2).replace('.', ',')}`;
@@ -107,18 +134,18 @@ const PLAN_STATES = {
  * Pix conforme o estado; devolve a descrição para o arquivo do lote (massas do
  * 9.4, 9.8 e 9.13).
  */
-async function planInThree(lot: Lot, eventId: string, state: keyof typeof PLAN_STATES): Promise<string> {
-  const total = (await apiGetPaymentSummary(lot.api, eventId)).eventTotal;
+async function planInThree(lot: Lot, eventId: string, state: keyof typeof PLAN_STATES, api: APIRequestContext = lot.api): Promise<string> {
+  const total = (await apiGetPaymentSummary(api, eventId)).eventTotal;
   const part = Math.floor((total / 3) * 100) / 100;
   const last = Math.round((total - part * 2) * 100) / 100;
-  const plan = await apiCreatePaymentPlan(lot.api, eventId, [
+  const plan = await apiCreatePaymentPlan(api, eventId, [
     { order: 1, label: 'Sinal', expectedAmount: part, dueDate: dayPlus(3) },
     { order: 2, label: 'Segunda parcela', expectedAmount: part, dueDate: dayPlus(7) },
     { order: 3, label: 'Quitação', expectedAmount: last, dueDate: dayPlus(10) },
   ]);
   const toPay = state === 'depositPaid' ? plan.installments.slice(0, 1) : state === 'allPaid' ? plan.installments : [];
   for (const inst of toPay) {
-    await apiRegisterPayment(lot.api, eventId, { amount: inst.expectedAmount, method: 'Pix', installmentId: inst.id });
+    await apiRegisterPayment(api, eventId, { amount: inst.expectedAmount, method: 'Pix', installmentId: inst.id });
   }
   return `total ${money(total)} em 3 parcelas (vencem em 3, 7 e 10 dias), ${PLAN_STATES[state]}`;
 }
@@ -128,11 +155,72 @@ async function planInThree(lot: Lot, eventId: string, state: keyof typeof PLAN_S
  * mudarem: os 3 contratos em rascunho ganham o plano em 3 parcelas com o sinal
  * pago (antes da formalização, que fica com quem testa, pelo roteiro 9.3).
  */
-async function noteDraftContractsWithPlan(lot: Lot): Promise<void> {
-  for (const [i, c] of (await draftContracts(lot)).entries()) {
+async function noteDraftContractsWithPlan(lot: Lot, opts?: NotesFor, count = RECORDS_PER_FLOW): Promise<void> {
+  const note = noter(lot, opts);
+  for (const [i, c] of (await draftContractsN(lot, count)).entries()) {
     const detail = await planInThree(lot, c.eventId, 'depositPaid');
-    lot.note(`Contrato ${i + 1} (rascunho)`, `gerado para uma festa aceita própria, ${detail}; abra pela aba Contrato da festa · identificador da festa: ${c.eventId}`);
+    await formalizeManually(lot, c.contractId, 'massa 9.4');
+    note(`Contrato ${i + 1} (formalizado)`, `gerado para uma festa aceita própria, ${detail}, formalizado por aceite manual e sem aditivo; abra pela aba Contrato da festa · identificador da festa: ${c.eventId}`);
   }
+}
+
+/**
+ * `count` contratos em rascunho, cada um numa festa aceita própria: os 3 do
+ * `draftContracts` e, além deles, novos pelo `setupDraftContract` (Etapa 566:
+ * um registro por cenário que consome o contrato).
+ */
+async function draftContractsN(lot: Lot, count: number): Promise<Array<{ contractId: string; eventId: string }>> {
+  const out = (await draftContracts(lot)).slice(0, count);
+  if (out.length < count) await feature(lot, 'feature_digital_signature');
+  while (out.length < count) out.push(await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id)));
+  return out;
+}
+
+/**
+ * Contrato numa festa aceita nova da empresa de `api`, com modelo e cláusula
+ * ativos, sem ligar o add-on de assinatura digital (o `setupDraftContract` o
+ * liga); `formalize` o formaliza por aceite manual (Etapa 566, empresas próprias).
+ */
+async function contractIn(lot: Lot, api: APIRequestContext, formalize: boolean, templateName: string): Promise<{ contractId: string; eventId: string }> {
+  const { eventId } = await setupAcceptedEvent(api, { budget: { eventDate: dayPlus(40), eventLocation: lot.rng.pick(VENUES) } });
+  const templateId = await apiCreateActiveContractTemplate(api, { name: templateName });
+  const res = await api.post('/api/contracts', { data: { eventId, templateId } });
+  await assertOk(res, 'POST /api/contracts (massa)');
+  const { id } = await readJson<{ id: string }>(res);
+  if (formalize) await formalizeManually(lot, id, 'massa, empresa própria', api);
+  return { contractId: id, eventId };
+}
+
+/**
+ * Etapa 566 - a outra empresa da massa (`otherCompanyScreens`) com uma
+ * cláusula, um modelo de contrato e um contrato com parceiro de nome conhecido,
+ * para os cenários de isolamento do 9.1, do 9.2 e do 9.5. Uma vez por lote.
+ */
+function otherCompanyContracts(lot: Lot): Promise<{ login: string; clause: string; template: string; partner: string }> {
+  return lot.once('otherCompanyContracts', async () => {
+    const { company } = await otherCompanyScreens(lot);
+    const api = await extraCompanyApi(company);
+    try {
+      const [clause] = await ownClauses(lot, 'da outra empresa', 1, api);
+      const [template] = await ownContractTemplates(lot, 'da outra empresa', 1, api);
+      const partner = `Buffet da outra empresa ${lot.id}`;
+      const partnerRes = await api.post('/api/clients', { data: { type: 'PJ', name: partner, document: randomCnpj(lot.rng), phone: randomMobile(lot.rng), isPartner: true, partnerCategory: 'Buffet' } });
+      await assertOk(partnerRes, 'criar parceiro da outra empresa');
+      const { id: partnerId } = await readJson<{ id: string }>(partnerRes);
+      await assertOk(
+        await api.post('/api/partner-contracts', {
+          data: {
+            partnerId, type: 'FixedMonthly', startDate: dayPlus(0), endDate: null, autoRenew: false, exclusivity: false, fixedValue: 1500,
+            commissionPercentage: null, minimumTeamSize: null, coveredLocations: null, operatingDaysHours: null, notes: null,
+          },
+        }),
+        'criar contrato com parceiro da outra empresa',
+      );
+      return { login: `Login do dono: ${company.email} · Senha: ${company.password}`, clause: clause!.name, template: template!.name, partner };
+    } finally {
+      await api.dispose();
+    }
+  });
 }
 
 /**
@@ -140,22 +228,46 @@ async function noteDraftContractsWithPlan(lot: Lot): Promise<void> {
  * festa. Quatro contratos formalizados por aceite manual: três com plano de
  * pagamento em 3 parcelas (a 1 com o sinal pago, a 2 toda em aberto, a 3 toda
  * paga) e um sem plano; três pacotes no catálogo para a troca. O teto de crédito
- * por cliente fica no padrão (sem limite): o CE-04 o liga em Parâmetros.
+ * da empresa do lote fica no padrão (sem limite): o CE-04 o liga na "Empresa para
+ * o limite de crédito", própria. As festas 5 e 6 servem ao CF-03 e ao CF-05.
  */
-async function noteScopeAddendumContracts(lot: Lot): Promise<void> {
+async function noteScopeAddendumContracts(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
   await feature(lot, 'feature_digital_signature');
-  const contracts = [...(await draftContracts(lot)), await setupDraftContract(lot.api, lot.company.tenantId)];
+  const contracts = [...(await draftContracts(lot)), await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id))];
   const states: Array<keyof typeof PLAN_STATES> = ['depositPaid', 'allOpen', 'allPaid'];
   for (const [i, c] of contracts.entries()) {
     const state = states[i];
     const detail = state ? await planInThree(lot, c.eventId, state) : 'sem plano de pagamento';
     await formalizeManually(lot, c.contractId, 'massa 9.8');
-    lot.note(
+    note(
       `Festa ${i + 1} (contrato formalizado)`,
       `${detail}; abra pela aba Contrato da festa e "Criar aditivo" · identificador da festa: ${c.eventId}`,
     );
   }
-  noteNamed(lot, 'Pacote', await packages(lot), () => 'ativo no catálogo; para a troca de pacote em "Pacote da festa"');
+  const catalog = await packages(lot);
+  noteNamed(lot, 'Pacote', catalog, () => 'ativo no catálogo; para a troca de pacote em "Pacote da festa"', note.take(catalog.length));
+
+  // Etapa 566 - um registro por cenário que consome a festa.
+  const extra: Array<Awaited<ReturnType<typeof setupDraftContract>>> = [];
+  for (let i = 0; i < 4; i++) extra.push(await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id)));
+  const [c5, c6, c7, c8] = extra;
+  note('Festa 5 (contrato formalizado)', `${await planInThree(lot, c5!.eventId, 'depositPaid')}; para o crédito, sem aditivo aberto · identificador da festa: ${c5!.eventId}`);
+  await formalizeManually(lot, c5!.contractId, 'massa 9.8');
+  const [helper] = await ownCollaborators(lot, 'esc98', [{}]);
+  await apiAssignCollaborator(lot.api, c6!.eventId, helper!.id, { isLeader: true });
+  const [busy] = await acceptedEvents(lot, 85, 1);
+  await apiAssignCollaborator(lot.api, busy!.id, helper!.id, { isLeader: true });
+  const plan6 = await planInThree(lot, c6!.eventId, 'allOpen');
+  await formalizeManually(lot, c6!.contractId, 'massa 9.8');
+  note(
+    'Festa 6 (contrato formalizado, equipe escalada)',
+    `${plan6}; ${helper!.name} escalado nela e também na festa de ${brDate(busy!.eventDate)}: mude a data para esse dia · identificador da festa: ${c6!.eventId}`,
+  );
+  note('Festa 7 (contrato em rascunho)', `contrato ainda não formalizado · identificador da festa: ${c7!.eventId}`);
+  await formalizeManually(lot, c8!.contractId, 'massa 9.8');
+  await apiCancelEvent(lot.api, c8!.eventId, 'Cliente desistiu (massa 9.8)');
+  note('Festa 8 (contrato formalizado, festa cancelada)', `a festa foi cancelada depois de formalizado o contrato · identificador da festa: ${c8!.eventId}`);
 }
 
 const MOVED_LOCATIONS = ['Salão Arco-Íris', 'Chácara Boa Vista'];
@@ -170,7 +282,8 @@ const MOVED_LOCATIONS = ['Salão Arco-Íris', 'Chácara Boa Vista'];
  * mais (CE-01). Com o contrato assinado a tela não muda o local da festa; a
  * massa encurta o caminho, como a do 9.12.
  */
-async function noteAddendumEffects(lot: Lot): Promise<void> {
+async function noteAddendumEffects(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
   const contracts = await draftContracts(lot);
   for (const [i, c] of contracts.entries()) {
     const plan = await planInThree(lot, c.eventId, 'depositPaid');
@@ -197,7 +310,7 @@ async function noteAddendumEffects(lot: Lot): Promise<void> {
       setEventLocationDirect(c.eventId, MOVED_LOCATIONS[1]);
       what += `; a festa já está em "${MOVED_LOCATIONS[1]}" (mudou depois da proposta): formalizar dá "Falhou"`;
     }
-    lot.note(
+    note(
       `Festa ${i + 1} (contrato formalizado, aditivo #${addendum.addendumNumber} em rascunho)`,
       `${plan}; aditivo com ${what}; abra pela aba Contrato da festa · identificador da festa: ${c.eventId}`,
     );
@@ -211,12 +324,13 @@ async function noteAddendumEffects(lot: Lot): Promise<void> {
  * gerado e o link de aceite já gerado: 1, data nova (para aceitar, CF-01); 2,
  * acréscimo de R$ 150 nas parcelas em aberto (para recusar, CF-02); 3, local
  * novo (para corrigir e ver o link antigo deixar de abrir, CE-03, e para a
- * página aberta durante a correção, CE-05). O token em claro só existe na URL
+ * página aberta durante a correção ficou numa empresa própria, CE-05). O token em claro só existe na URL
  * que o `POST public-link` devolve: a massa a grava no arquivo do lote, como o
  * link do orçamento. Mais uma festa com aditivo proposto por um Gestor, em
- * rascunho e precisando de aprovação, sem link (CE-01).
+ * rascunho e precisando de aprovação, sem link (CE-01), e uma com o link vencido (CE-04).
  */
-async function noteAddendumPublicLinks(lot: Lot): Promise<void> {
+async function noteAddendumPublicLinks(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
   const contracts = await draftContracts(lot);
   for (const [i, c] of contracts.entries()) {
     const plan = await planInThree(lot, c.eventId, 'depositPaid');
@@ -228,31 +342,22 @@ async function noteAddendumPublicLinks(lot: Lot): Promise<void> {
         : i === 1
           ? { manualAdjustment: 150, manualAdjustmentDescription: 'Monitor extra', payment: { mode: 'DistributeOverOpen' } }
           : { location: MOVED_LOCATIONS[1] };
-    const created = await lot.api.post(`/api/events/${c.eventId}/contract-changes`, {
-      data: { reason: 'Pedido do cliente (massa 9.10)', change },
-    });
-    await assertOk(created, 'POST contract-changes (massa 9.10)');
-    const addendum = await readJson<{ addendumId: string; addendumNumber: number }>(created);
-    // O hash do PDF da revisão atual é pré-requisito do link (`Addendums.PdfRequired`).
-    await assertOk(await lot.api.get(`/api/addendums/${addendum.addendumId}/pdf`), 'GET pdf do aditivo (massa 9.10)');
-    const linkRes = await lot.api.post(`/api/addendums/${addendum.addendumId}/public-link`);
-    await assertOk(linkRes, 'POST public-link (massa 9.10)');
-    const link = await readJson<{ url: string; expiresAt: string }>(linkRes);
+    const { addendum, link } = await sendAddendumByLink(lot.api, c.eventId, change);
     const what =
       i === 0
         ? `data nova ${brDate(newDate)}; para aceitar`
         : i === 1
           ? 'acréscimo de R$ 150,00 ("Monitor extra") nas parcelas em aberto; para recusar'
           : `local novo "${MOVED_LOCATIONS[1]}"; para corrigir e ver o link antigo deixar de abrir`;
-    lot.note(
+    note(
       `Festa ${i + 1} (aditivo #${addendum.addendumNumber} enviado pelo link)`,
-      `${plan}; aditivo com ${what} · link do cliente: ${link.url} · identificador da festa: ${c.eventId}`,
+      `${plan}; aditivo com ${what} · link do cliente: ${frontLink(lot, link.url)} · identificador da festa: ${c.eventId}`,
     );
   }
 
   // Aditivo proposto por um Gestor: nasce em rascunho e precisa da aprovação interna antes do link.
   await feature(lot, 'feature_digital_signature');
-  const pending = await setupDraftContract(lot.api, lot.company.tenantId);
+  const pending = await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id));
   await formalizeManually(lot, pending.contractId, 'massa 9.10');
   const manager = await loginAsRole(lot.company.tenantId, 'Manager');
   try {
@@ -261,13 +366,36 @@ async function noteAddendumPublicLinks(lot: Lot): Promise<void> {
     });
     await assertOk(proposed, 'POST contract-changes do Gestor (massa 9.10)');
     const addendum = await readJson<{ addendumNumber: number }>(proposed);
-    lot.note(
+    note(
       'Festa com aditivo que precisa de aprovação',
       `aditivo #${addendum.addendumNumber} (local novo "${MOVED_LOCATIONS[0]}") proposto por um Gestor da massa (${manager.email}, fora dos logins do lote), em rascunho, sem link: "Gerar link de aceite" fica indisponível até a aprovação · identificador da festa: ${pending.eventId}`,
     );
   } finally {
     await manager.api.dispose();
   }
+
+  // Etapa 566 - link de aceite vencido (CE-04): a validade volta pelo helper do spec, sem esperar.
+  const expired = await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id));
+  await formalizeManually(lot, expired.contractId, 'massa 9.10');
+  const expiredDate = dayPlus(150);
+  const old = await sendAddendumByLink(lot.api, expired.eventId, { eventDate: expiredDate });
+  expireAddendumLinkDirect(old.addendum.addendumId);
+  note(
+    `Festa com o link do aditivo vencido (aditivo #${old.addendum.addendumNumber})`,
+    `aditivo com data nova ${brDate(expiredDate)}, enviado pelo link, com a validade do link já vencida · link do cliente: ${frontLink(lot, old.link.url)} · identificador da festa: ${expired.eventId}`,
+  );
+}
+
+/** Aditivo proposto pela festa, com o PDF gerado e o link de aceite do cliente (massa 9.10). */
+async function sendAddendumByLink(api: APIRequestContext, eventId: string, change: Record<string, unknown>) {
+  const created = await api.post(`/api/events/${eventId}/contract-changes`, { data: { reason: 'Pedido do cliente (massa 9.10)', change } });
+  await assertOk(created, 'POST contract-changes (massa 9.10)');
+  const addendum = await readJson<{ addendumId: string; addendumNumber: number }>(created);
+  // O hash do PDF da revisão atual é pré-requisito do link (`Addendums.PdfRequired`).
+  await assertOk(await api.get(`/api/addendums/${addendum.addendumId}/pdf`), 'GET pdf do aditivo (massa 9.10)');
+  const linkRes = await api.post(`/api/addendums/${addendum.addendumId}/public-link`);
+  await assertOk(linkRes, 'POST public-link (massa 9.10)');
+  return { addendum, link: await readJson<{ url: string; expiresAt: string }>(linkRes) };
 }
 
 /** Aditivo de data nova proposto pela festa, com o PDF da revisão atual gerado (massa 9.14). */
@@ -298,17 +426,19 @@ async function proposeDateAddendumWithPdf(
  * o `openLot` e o add-on desligado depois do contrato; o login dela entra no
  * arquivo do lote.
  */
-async function noteAddendumSignatures(lot: Lot): Promise<void> {
+async function noteAddendumSignatures(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
   const uses = [
     'para "Formalizar (PDF assinado)": baixe o PDF pelo "Pré-visualizar PDF" e suba-o como o assinado',
     'para "Enviar para assinatura digital", "Cancelar envio" e enviar de novo',
     'para enviar para assinatura digital e depois "Recolher" e "Corrigir"',
+    'para enviar de novo com um envio ainda ativo, em duas abas',
   ];
-  for (const [i, c] of (await draftContracts(lot)).entries()) {
+  for (const [i, c] of (await draftContractsN(lot, 4)).entries()) {
     await formalizeManually(lot, c.contractId, 'massa 9.14');
     const newDate = dayPlus(160 + i);
     const addendum = await proposeDateAddendumWithPdf(lot.api, c.eventId, newDate);
-    lot.note(
+    note(
       `Festa ${i + 1} (aditivo #${addendum.addendumNumber} em rascunho, com o PDF)`,
       `data nova ${brDate(newDate)}; ${uses[i]} · identificador da festa: ${c.eventId}`,
     );
@@ -319,7 +449,7 @@ async function noteAddendumSignatures(lot: Lot): Promise<void> {
   try {
     await feature(lot, 'feature_digital_signature');
     for (const [i, approve] of [true, false].entries()) {
-      const c = await setupDraftContract(lot.api, lot.company.tenantId);
+      const c = await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id));
       await formalizeManually(lot, c.contractId, 'massa 9.14');
       const newDate = dayPlus(170 + i);
       const addendum = await proposeDateAddendumWithPdf(manager.api, c.eventId, newDate);
@@ -327,7 +457,7 @@ async function noteAddendumSignatures(lot: Lot): Promise<void> {
         await assertOk(await manager.api.post(`/api/addendums/${addendum.addendumId}/submit`), 'POST submit (massa 9.14)');
         await assertOk(await lot.api.post(`/api/addendums/${addendum.addendumId}/approve`), 'POST approve (massa 9.14)');
       }
-      lot.note(
+      note(
         approve ? 'Festa com aditivo aprovado' : 'Festa com aditivo que precisa de aprovação',
         approve
           ? `aditivo #${addendum.addendumNumber} (data nova ${brDate(newDate)}) proposto por um Gestor da massa (${manager.email}, fora dos logins do lote) e aprovado pelo Dono, com o PDF; formaliza pelo PDF assinado ou vai para assinatura digital · identificador da festa: ${c.eventId}`
@@ -341,7 +471,7 @@ async function noteAddendumSignatures(lot: Lot): Promise<void> {
   // Segunda empresa, sem o add-on: o mesmo aditivo, sem o botão da assinatura digital.
   const other = await openLot();
   try {
-    const c = await setupDraftContract(other.api, other.company.tenantId);
+    const c = await setupDraftContract(other.api, other.company.tenantId, contractTemplateName(other.id));
     await formalizeManually(other, c.contractId, 'massa 9.14, empresa sem o add-on');
     disableFeatureFlagDirect(other.company.tenantId, 'feature_digital_signature');
     // A empresa já leu entitlements (cache de 60 s): reaplicar o plano pelo painel invalida o cache.
@@ -355,7 +485,7 @@ async function noteAddendumSignatures(lot: Lot): Promise<void> {
       password: other.company.password,
       note: `empresa "${other.company.name}"`,
     });
-    lot.note(
+    note(
       'Festa da empresa sem o add-on',
       `na segunda empresa ("${other.company.name}", login no topo do arquivo): aditivo #${addendum.addendumNumber} (data nova ${brDate(newDate)}) em rascunho, com o PDF; "Enviar para assinatura digital" não aparece · identificador da festa: ${c.eventId}`,
     );
@@ -365,9 +495,9 @@ async function noteAddendumSignatures(lot: Lot): Promise<void> {
 }
 
 /** Aditivo formalizado por aceite manual (massa 9.11). */
-async function formalizeAddendumManually(lot: Lot, addendumId: string): Promise<void> {
+async function formalizeAddendumManually(lot: Lot, addendumId: string, api: APIRequestContext = lot.api): Promise<void> {
   await assertOk(
-    await lot.api.post(`/api/addendums/${addendumId}/formalize-manual`, {
+    await api.post(`/api/addendums/${addendumId}/formalize-manual`, {
       data: {
         signerName: 'Cliente da massa',
         channel: 'presencial',
@@ -386,9 +516,9 @@ async function formalizeAddendumManually(lot: Lot, addendumId: string): Promise<
  * os aplica em segundos) e devolve a situação final. Não falha a carga: a
  * situação vai no arquivo do lote, e quem testa vê o que encontrou.
  */
-async function waitForAddendumEffects(lot: Lot, addendumId: string): Promise<string> {
+async function waitForAddendumEffects(lot: Lot, addendumId: string, api: APIRequestContext = lot.api): Promise<string> {
   for (let attempt = 0; attempt < 60; attempt++) {
-    const res = await lot.api.get(`/api/addendums/${addendumId}`);
+    const res = await api.get(`/api/addendums/${addendumId}`);
     await assertOk(res, 'GET aditivo (massa 9.11)');
     const { effectsStatus } = await readJson<{ effectsStatus: string }>(res);
     if (effectsStatus !== 'Pending') return effectsStatus;
@@ -410,8 +540,9 @@ async function proposeFromEvent(
   eventId: string,
   change: Record<string, unknown>,
   reason: string,
+  api: APIRequestContext = lot.api,
 ): Promise<{ addendumId: string; addendumNumber: number }> {
-  const created = await lot.api.post(`/api/events/${eventId}/contract-changes`, { data: { reason, change } });
+  const created = await api.post(`/api/events/${eventId}/contract-changes`, { data: { reason, change } });
   await assertOk(created, 'POST contract-changes (massa 9.11)');
   return readJson<{ addendumId: string; addendumNumber: number }>(created);
 }
@@ -422,10 +553,11 @@ async function proposeAndFormalize(
   eventId: string,
   change: Record<string, unknown>,
   reason: string,
+  api: APIRequestContext = lot.api,
 ): Promise<{ addendumId: string; addendumNumber: number; effects: string }> {
-  const addendum = await proposeFromEvent(lot, eventId, change, reason);
-  await formalizeAddendumManually(lot, addendum.addendumId);
-  return { ...addendum, effects: await waitForAddendumEffects(lot, addendum.addendumId) };
+  const addendum = await proposeFromEvent(lot, eventId, change, reason, api);
+  await formalizeAddendumManually(lot, addendum.addendumId, api);
+  return { ...addendum, effects: await waitForAddendumEffects(lot, addendum.addendumId, api) };
 }
 
 /**
@@ -443,11 +575,12 @@ async function proposeAndFormalize(
  * outro aditivo (local) em rascunho (CE-04). A formalização espera o outbox do
  * back aplicar os efeitos; a situação de cada um vai no arquivo do lote.
  */
-async function noteAddendumReversals(lot: Lot): Promise<void> {
+async function noteAddendumReversals(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
   await feature(lot, 'feature_digital_signature');
   const [c1, c2, c3] = await draftContracts(lot);
   const rest: Array<Awaited<ReturnType<typeof setupDraftContract>>> = [];
-  for (let i = 0; i < 4; i++) rest.push(await setupDraftContract(lot.api, lot.company.tenantId));
+  for (let i = 0; i < 4; i++) rest.push(await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id)));
   const [c4, c5, c6, c7] = rest;
   for (const c of [c1!, c2!, c3!, c4!, c5!, c6!, c7!]) await formalizeManually(lot, c.contractId, 'massa 9.11');
 
@@ -455,7 +588,7 @@ async function noteAddendumReversals(lot: Lot): Promise<void> {
   const plan1 = await planInThree(lot, c1!.eventId, 'depositPaid');
   const date1 = dayPlus(190);
   const a1 = await proposeAndFormalize(lot, c1!.eventId, { eventDate: date1 }, 'O cliente mudou a data (massa 9.11)');
-  lot.note(
+  note(
     `Festa 1 (aditivo #${a1.addendumNumber} de data formalizado)`,
     `${plan1}; o aditivo mudou a data para ${brDate(date1)}, ${EFFECTS_NOTE[a1.effects] ?? a1.effects}; para "Desfazer" e ver a festa voltar à data de antes · identificador da festa: ${c1!.eventId}`,
   );
@@ -472,7 +605,7 @@ async function noteAddendumReversals(lot: Lot): Promise<void> {
   if (extra) {
     await apiRegisterPayment(lot.api, c2!.eventId, { amount: extra.balance, method: 'Pix', installmentId: extra.id });
   }
-  lot.note(
+  note(
     `Festa 2 (aditivo #${a2.addendumNumber} de valor formalizado e pago)`,
     `${plan2}; o aditivo acrescentou R$ 300,00 ("Personagem extra") numa parcela extra, ${EFFECTS_NOTE[a2.effects] ?? a2.effects}; ${extra ? 'a parcela extra já foi paga' : 'a parcela extra não apareceu no plano (confira os efeitos)'}; para desfazer e ver o pago virar crédito do cliente · identificador da festa: ${c2!.eventId}`,
   );
@@ -499,7 +632,7 @@ async function noteAddendumReversals(lot: Lot): Promise<void> {
   await assertOk(created3, 'POST addendums só de cláusula (massa 9.11)');
   const a3 = await readJson<{ id: string; addendumNumber: number }>(created3);
   await formalizeAddendumManually(lot, a3.id);
-  lot.note(
+  note(
     `Festa 3 (aditivo #${a3.addendumNumber} só de cláusula formalizado)`,
     `a cláusula "${clause!.title}" foi substituída por "${freeTitle}"; em "Cláusulas vigentes" aparece a redação do aditivo; para desfazer e ver a redação de antes voltar · identificador da festa: ${c3!.eventId}`,
   );
@@ -509,7 +642,7 @@ async function noteAddendumReversals(lot: Lot): Promise<void> {
   setEventLocationDirect(c4!.eventId, MOVED_LOCATIONS[1]);
   await formalizeAddendumManually(lot, a4.addendumId);
   const effects4 = await waitForAddendumEffects(lot, a4.addendumId);
-  lot.note(
+  note(
     `Festa 4 (aditivo #${a4.addendumNumber} formalizado com os efeitos falhos)`,
     `o aditivo pedia o local "${MOVED_LOCATIONS[0]}", mas a festa já estava em "${MOVED_LOCATIONS[1]}": ${EFFECTS_NOTE[effects4] ?? effects4}; "Desfazer" não aparece · identificador da festa: ${c4!.eventId}`,
   );
@@ -518,7 +651,7 @@ async function noteAddendumReversals(lot: Lot): Promise<void> {
   const date5 = dayPlus(195);
   const a5 = await proposeFromEvent(lot, c5!.eventId, { eventDate: date5 }, 'O cliente mudou a data (massa 9.11)');
   await assertOk(await lot.api.post(`/api/addendums/${a5.addendumId}/send`), 'POST send do aditivo (massa 9.11)');
-  lot.note(
+  note(
     `Festa 5 (aditivo #${a5.addendumNumber} enviado, não assinado)`,
     `data nova ${brDate(date5)}, "Enviado"; só tem "Cancelar aditivo", nunca "Desfazer" · identificador da festa: ${c5!.eventId}`,
   );
@@ -528,7 +661,7 @@ async function noteAddendumReversals(lot: Lot): Promise<void> {
   const date6b = dayPlus(207);
   const a6 = await proposeAndFormalize(lot, c6!.eventId, { eventDate: date6a }, 'O cliente mudou a data (massa 9.11)');
   const b6 = await proposeAndFormalize(lot, c6!.eventId, { eventDate: date6b }, 'O cliente mudou a data de novo (massa 9.11)');
-  lot.note(
+  note(
     `Festa 6 (aditivo #${a6.addendumNumber} e, depois dele, #${b6.addendumNumber}, os dois de data)`,
     `o #${a6.addendumNumber} mudou a data para ${brDate(date6a)} (${EFFECTS_NOTE[a6.effects] ?? a6.effects}) e o #${b6.addendumNumber} para ${brDate(date6b)} (${EFFECTS_NOTE[b6.effects] ?? b6.effects}); "Desfazer" no #${a6.addendumNumber} mostra a festa mudada depois dele · identificador da festa: ${c6!.eventId}`,
   );
@@ -537,7 +670,7 @@ async function noteAddendumReversals(lot: Lot): Promise<void> {
   const date7 = dayPlus(210);
   const a7 = await proposeAndFormalize(lot, c7!.eventId, { eventDate: date7 }, 'O cliente mudou a data (massa 9.11)');
   const open7 = await proposeFromEvent(lot, c7!.eventId, { location: MOVED_LOCATIONS[0] }, 'O cliente pediu outro local (massa 9.11)');
-  lot.note(
+  note(
     `Festa 7 (aditivo #${a7.addendumNumber} de data formalizado e #${open7.addendumNumber} em rascunho)`,
     `o #${a7.addendumNumber} mudou a data para ${brDate(date7)} (${EFFECTS_NOTE[a7.effects] ?? a7.effects}); o #${open7.addendumNumber} (local "${MOVED_LOCATIONS[0]}") está em rascunho: desfazer o #${a7.addendumNumber} é recusado até cancelar o #${open7.addendumNumber} · identificador da festa: ${c7!.eventId}`,
   );
@@ -562,40 +695,42 @@ export function dayOfWeekName(date: string): string {
  * já enviado ao cliente ("Enviado", CE-02); e uma série de 4 ocorrências com o
  * contrato-mestre formalizado (CF-05), a massa que faltava desde a Etapa 288.
  */
-async function noteSignedEventChanges(lot: Lot): Promise<void> {
+async function noteSignedEventChanges(lot: Lot, opts?: NotesFor): Promise<void> {
+  const note = noter(lot, opts);
   const signed = await draftContracts(lot);
   for (const [i, c] of signed.entries()) {
     await formalizeManually(lot, c.contractId, 'massa 9.9');
-    lot.note(
+    note(
       `Festa assinada ${i + 1} (contrato formalizado, sem aditivo)`,
       `festa aceita própria; mude a data, os itens ou a série por ela · identificador da festa: ${c.eventId}`,
     );
   }
 
-  // Aditivo aguardando aprovação: proposto e enviado para aprovação por um Gestor.
+  // Três aditivos aguardando aprovação, propostos e enviados para aprovação por um Gestor.
   await feature(lot, 'feature_digital_signature');
-  const awaiting = await setupDraftContract(lot.api, lot.company.tenantId);
-  await formalizeManually(lot, awaiting.contractId, 'massa 9.9');
   const manager = await loginAsRole(lot.company.tenantId, 'Manager');
   try {
-    const location = LEGACY_LOCATIONS[0]!;
-    const proposed = await manager.api.post(`/api/events/${awaiting.eventId}/contract-changes`, {
-      data: { reason: `O cliente pediu para mudar a festa para ${location} (massa 9.9)`, change: { location } },
-    });
-    await assertOk(proposed, 'POST contract-changes do Gestor (massa 9.9)');
-    const addendum = await readJson<{ addendumId: string; addendumNumber: number }>(proposed);
-    await assertOk(await manager.api.post(`/api/addendums/${addendum.addendumId}/submit`), 'POST submit (massa 9.9)');
-    lot.note(
-      'Festa com aditivo aguardando aprovação',
-      `aditivo #${addendum.addendumNumber} (local novo "${location}"), proposto por um Gestor da massa (${manager.email}, fora dos logins do lote) e enviado para aprovação; aparece em "Aditivos aguardando aprovação" · identificador da festa: ${awaiting.eventId}`,
-    );
+    for (const [i, location] of LEGACY_LOCATIONS.slice(0, 3).entries()) {
+      const awaiting = await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id));
+      await formalizeManually(lot, awaiting.contractId, 'massa 9.9');
+      const proposed = await manager.api.post(`/api/events/${awaiting.eventId}/contract-changes`, {
+        data: { reason: `O cliente pediu para mudar a festa para ${location} (massa 9.9)`, change: { location } },
+      });
+      await assertOk(proposed, 'POST contract-changes do Gestor (massa 9.9)');
+      const addendum = await readJson<{ addendumId: string; addendumNumber: number }>(proposed);
+      await assertOk(await manager.api.post(`/api/addendums/${addendum.addendumId}/submit`), 'POST submit (massa 9.9)');
+      note(
+        `Festa com aditivo aguardando aprovação ${i + 1}`,
+        `aditivo #${addendum.addendumNumber} (local novo "${location}"), proposto por um Gestor da massa (${manager.email}, fora dos logins do lote) e enviado para aprovação; aparece em "Aditivos aguardando aprovação" · identificador da festa: ${awaiting.eventId}`,
+      );
+    }
   } finally {
     await manager.api.dispose();
   }
 
   // Aditivo já enviado ao cliente: proposto e enviado pelo Dono (não precisa de aprovação).
   await feature(lot, 'feature_digital_signature');
-  const sent = await setupDraftContract(lot.api, lot.company.tenantId);
+  const sent = await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id));
   await formalizeManually(lot, sent.contractId, 'massa 9.9');
   const sentDate = dayPlus(130);
   const sentProposal = await lot.api.post(`/api/events/${sent.eventId}/contract-changes`, {
@@ -604,137 +739,277 @@ async function noteSignedEventChanges(lot: Lot): Promise<void> {
   await assertOk(sentProposal, 'POST contract-changes do Dono (massa 9.9)');
   const sentAddendum = await readJson<{ addendumId: string; addendumNumber: number }>(sentProposal);
   await assertOk(await lot.api.post(`/api/addendums/${sentAddendum.addendumId}/send`), 'POST send (massa 9.9)');
-  lot.note(
+  note(
     'Festa com aditivo enviado ao cliente',
     `aditivo #${sentAddendum.addendumNumber} (data nova ${brDate(sentDate)}) em "Enviado"; propor outra mudança nela dá "já saiu do rascunho" e "Recolher e incluir" · identificador da festa: ${sent.eventId}`,
   );
 
-  // Série de 4 ocorrências semanais com o contrato-mestre formalizado.
-  const anchor = dayPlus(45);
+  const series = await signedSeries(lot, 45);
+  note(
+    'Série com contrato-mestre formalizado',
+    `4 ocorrências semanais a partir de ${brDate(series.anchor)}; use "Editar e replicar na série", "Encerrar série" ou "Cancelar ocorrências" · identificador da primeira festa: ${series.eventId}`,
+  );
+}
+
+/**
+ * Série de 4 ocorrências semanais, a partir de `firstDay` dias, com o
+ * contrato-mestre formalizado por aceite manual. Exportada na Etapa 566: o
+ * fluxo 8 (CF-05, CE-08) ganha a própria série.
+ */
+export async function signedSeries(lot: Lot, firstDay: number): Promise<{ eventId: string; anchor: string }> {
+  const anchor = lot.freeDay(dayPlus(firstDay));
   const series = await setupAcceptedEvent(lot.api, {
     budget: { eventDate: anchor, recurrence: { daysOfWeek: [dayOfWeekName(anchor)], occurrenceCount: 4 } },
   });
   const anchorRes = await lot.api.get(`/api/events/${series.eventId}`);
-  await assertOk(anchorRes, 'GET âncora da série (massa 9.9)');
+  await assertOk(anchorRes, 'GET âncora da série (massa)');
   const { seriesId } = await readJson<{ seriesId: string | null }>(anchorRes);
-  if (!seriesId) throw new Error('massa 9.9: o aceite recorrente não devolveu a série');
-  const templateId = await apiCreateActiveContractTemplate(lot.api);
+  if (!seriesId) throw new Error('massa: o aceite recorrente não devolveu a série');
+  const templateId = await apiCreateActiveContractTemplate(lot.api, { name: contractTemplateName(lot.id) });
   const masterRes = await lot.api.post('/api/contracts', { data: { seriesId, templateId } });
-  await assertOk(masterRes, 'POST contrato-mestre da série (massa 9.9)');
+  await assertOk(masterRes, 'POST contrato-mestre da série (massa)');
   const master = await readJson<{ id: string }>(masterRes);
-  await formalizeManually(lot, master.id, 'massa 9.9');
-  lot.note(
-    'Série com contrato-mestre formalizado',
-    `4 ocorrências semanais a partir de ${brDate(anchor)}; use "Editar e replicar na série", "Encerrar série" ou "Cancelar ocorrências" · identificador da primeira festa: ${series.eventId}`,
-  );
+  await formalizeManually(lot, master.id, 'massa da série');
+  return { eventId: series.eventId, anchor };
+}
+
+/** Contrato formalizado numa festa aceita própria e o título da cláusula que entrou nele (massa 9.1, CE-02). */
+async function formalizedClause(lot: Lot): Promise<{ title: string; eventId: string }> {
+  await feature(lot, 'feature_digital_signature');
+  const c = await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id));
+  await formalizeManually(lot, c.contractId, 'massa 9.1');
+  const res = await lot.api.get(`/api/contracts/${c.contractId}/effective-clauses`);
+  await assertOk(res, 'GET effective-clauses (massa 9.1)');
+  const [clause] = await readJson<Array<{ title: string }>>(res);
+  return { title: clause!.title, eventId: c.eventId };
+}
+
+/**
+ * Etapa 566 - empresa própria de um cenário de contrato: `company` diz o que a
+ * carga cria nela (nada; uma festa sem contrato; contrato em rascunho; contrato
+ * formalizado com plano; plano todo pago e aditivo de parcela extra aplicado e
+ * pago; contrato formalizado e o login de Administrador). Uma anotação por empresa.
+ */
+async function noteContractCompany(
+  lot: Lot,
+  tag: string,
+  label: string,
+  company: 'empty' | 'eventOnly' | 'draft' | 'formalizedWithPlan' | 'paidExtraAddendum' | 'formalizedWithAdmin' | 'addendumLink',
+  noteFor?: NoteFor,
+): Promise<void> {
+  const { account, api } = await ownCompany(lot, tag);
+  try {
+    const parts: string[] = [];
+    if (company === 'empty') parts.push('configuração inicial concluída, sem festa');
+    if (company === 'eventOnly') {
+      const e = await setupAcceptedEvent(api, { budget: { eventDate: dayPlus(40), eventLocation: lot.rng.pick(VENUES) } });
+      parts.push(`festa aceita sem contrato e nenhum modelo de contrato ativo (identificador ${e.eventId})`);
+    }
+    if (company === 'draft') {
+      const c = await contractIn(lot, api, false, contractTemplateName(`${lot.id}${tag}`));
+      parts.push(`contrato em rascunho, sem o add-on de assinatura digital (identificador da festa ${c.eventId})`);
+    }
+    if (company === 'formalizedWithPlan') {
+      const c = await contractIn(lot, api, false, contractTemplateName(`${lot.id}${tag}`));
+      const plan = await planInThree(lot, c.eventId, 'depositPaid', api);
+      await formalizeManually(lot, c.contractId, 'massa 9.8', api);
+      parts.push(`contrato formalizado, ${plan}, sem aditivo (identificador da festa ${c.eventId})`);
+    }
+    if (company === 'paidExtraAddendum') {
+      const c = await contractIn(lot, api, true, contractTemplateName(`${lot.id}${tag}`));
+      const plan = await planInThree(lot, c.eventId, 'allPaid', api);
+      const a = await proposeAndFormalize(
+        lot,
+        c.eventId,
+        { manualAdjustment: 300, manualAdjustmentDescription: 'Personagem extra', payment: { mode: 'ExtraInstallments', installmentCount: 1 } },
+        'O cliente pediu um personagem extra (massa 9.11)',
+        api,
+      );
+      const extra = (await apiGetPaymentPlan(api, c.eventId))?.installments.find((inst) => inst.balance > 0);
+      if (extra) await apiRegisterPayment(api, c.eventId, { amount: extra.balance, method: 'Pix', installmentId: extra.id });
+      await apiSetSettingParameter(api, 'CREDIT_MAX_BALANCE_PER_CLIENT', '100');
+      parts.push(
+        `contrato formalizado, ${plan}; aditivo #${a.addendumNumber} de R$ 300,00 ("Personagem extra") numa parcela extra, ${EFFECTS_NOTE[a.effects] ?? a.effects}, ${extra ? 'com a parcela extra paga' : 'sem a parcela extra no plano (confira os efeitos)'} (identificador da festa ${c.eventId})`,
+        'teto de crédito por cliente em R$ 100,00 nos Parâmetros',
+      );
+    }
+    if (company === 'addendumLink') {
+      const c = await contractIn(lot, api, true, contractTemplateName(`${lot.id}${tag}`));
+      const date = dayPlus(145);
+      const { addendum, link } = await sendAddendumByLink(api, c.eventId, { eventDate: date });
+      parts.push(`contrato formalizado; aditivo #${addendum.addendumNumber} com data nova ${brDate(date)}, enviado pelo link · link do cliente: ${frontLink(lot, link.url)} (identificador da festa ${c.eventId})`);
+    }
+    if (company === 'formalizedWithAdmin') {
+      const c = await contractIn(lot, api, true, contractTemplateName(`${lot.id}${tag}`));
+      const admin = seedUserWithRoleDirect({ tenantId: account.tenantId, role: 'Admin', emailPrefix: `admin.${tag}.${lot.id}` });
+      parts.push(`contrato formalizado, sem aditivo (identificador da festa ${c.eventId})`, `Administrador: ${admin.email} (senha ${admin.password})`);
+    }
+    noteOwnCompany(lot, label, account, parts, noteFor);
+  } finally {
+    await api.dispose();
+  }
 }
 
 export const contractSeeds: FlowSeed[] = [
   {
     flow: '9.1',
-    summary: '3 cláusulas na biblioteca, cada uma com a primeira versão ativa, para editar, versionar e inativar.',
-    run: async (lot) => noteNamed(lot, 'Cláusula', await clauses(lot), () => 'categoria Geral · versão 1 ativa'),
+    summary: '4 cláusulas próprias do fluxo, cada uma com a primeira versão ativa, para corrigir, versionar, arquivar e ativar em duas abas; 1 cláusula usada num contrato formalizado; o login de Gestor; e a outra empresa da massa, com uma cláusula de título conhecido.',
+    run: async (lot) => {
+      noteNamed(lot, 'Cláusula do fluxo', await ownClauses(lot, '9.1', 4), () => 'categoria Geral · versão 1 ativa', { for: [['CF-02'], ['CF-03'], ['CF-04'], ['CE-05']] });
+      const used = await formalizedClause(lot);
+      lot.note('Cláusula usada em contrato formalizado', `"${used.title}" · identificador da festa: ${used.eventId}`, { for: ['CE-02'] });
+      noteCompany(lot, { for: ['CF-01', 'CE-01', 'CE-04'] });
+      await noteRoleUsers(lot, { for: [[], ['CE-03'], []] });
+      const other = await otherCompanyContracts(lot);
+      lot.note('Outra empresa: a cláusula dela', `${other.login} · título da cláusula: "${other.clause}"`, { for: ['CE-06'] });
+    },
   },
   {
     flow: '9.2',
-    summary: '3 modelos de contrato em rascunho, cada um já com uma cláusula, e 3 cláusulas ativas na biblioteca para montar modelo novo.',
+    summary: '4 modelos de contrato próprios do fluxo, cada um com uma cláusula própria (um já ativo), 1 categoria de evento própria, 3 cláusulas ativas na biblioteca, o login de Gestor, uma empresa própria sem IA no plano e a outra empresa da massa, com um modelo de nome conhecido.',
     run: async (lot) => {
-      noteNamed(lot, 'Modelo de contrato', await contractTemplates(lot), () => 'rascunho, com uma cláusula; falta ativar');
-      noteNamed(lot, 'Cláusula', await clauses(lot), () => 'ativa');
+      const templates = await ownContractTemplates(lot, '9.2', 4);
+      await assertOk(await lot.api.post(`/api/contract-templates/${templates[1]!.id}/activate`), 'ativar modelo (massa 9.2)');
+      noteNamed(lot, 'Modelo de contrato', templates, (_t, i) => (i === 1 ? 'ativo, com uma cláusula' : 'rascunho, com uma cláusula'), {
+        for: [['CF-02'], ['CF-03'], ['CF-04'], ['CE-03']],
+      });
+      const category = await apiCreateEventCategory(lot.api, { group: 'Festa', name: `Aniversário 9.2 ${lot.id}` });
+      lot.note('Categoria de evento do fluxo', `"${category.name}"`, { for: ['CF-03'] });
+      noteNamed(lot, 'Cláusula', await clauses(lot), () => 'ativa', { for: [['CF-02'], ['CE-03'], []] });
+      noteCompany(lot, { for: ['CF-01', 'CE-01', 'CE-02'] });
+      await noteRoleUsers(lot, { for: [[], ['CE-04'], []] });
+      await noteContractCompany(lot, 'semia92', 'Empresa sem IA no plano', 'empty', { for: ['CE-05'] });
+      const other = await otherCompanyContracts(lot);
+      lot.note('Outra empresa: o modelo dela', `${other.login} · nome do modelo: "${other.template}"`, { for: ['CE-06'] });
     },
   },
   {
     flow: '9.3',
-    summary: '3 contratos em rascunho, cada um numa festa aceita própria, com modelo e cláusula ativos e o add-on de assinatura digital ligado, e 3 festas aceitas ainda sem contrato.',
+    summary: '7 contratos em rascunho, cada um numa festa aceita própria, com modelo e cláusula ativos e o add-on de assinatura digital ligado; 2 festas aceitas sem contrato; 1 modelo ativo com a cláusula da data por extenso e uma festa para ele; o login de Gestor; uma empresa própria sem modelo ativo e outra sem o add-on de assinatura digital.',
     run: async (lot) => {
-      await noteDraftContracts(lot);
-      noteEvents(lot, 'aceita, sem contrato', await acceptedEvents(lot, 50));
+      await noteDraftContracts(lot, { for: [['CF-02'], ['CF-03'], ['CF-04'], ['CE-02'], ['CE-05'], ['CE-08'], ['CE-04']] }, 7);
+      noteEvents(lot, 'aceita, sem contrato', await acceptedEvents(lot, 50, 2), undefined, { for: [['CF-01', 'CE-03'], ['CE-01']] });
+      const body = 'A festa acontece em {evento.data_extenso}, {evento.dia_semana}.';
+      const templateId = await apiCreateActiveContractTemplate(lot.api, { bodyHtml: `<p>${body}</p>`, bodyPlain: body, name: contractTemplateName(lot.id) });
+      const templateRes = await lot.api.get(`/api/contract-templates/${templateId}`);
+      await assertOk(templateRes, 'GET modelo (massa 9.3)');
+      const { name } = await readJson<{ name: string }>(templateRes);
+      noteEvents(lot, `aceita, sem contrato; gere com o modelo "${name}", da cláusula com a data por extenso`, await acceptedEvents(lot, 64, 1), undefined, { for: [['CF-05']] });
+      await noteRoleUsers(lot, { for: [[], ['CE-04'], []] });
+      await noteContractCompany(lot, 'semmodelo93', 'Empresa sem modelo ativo', 'eventOnly', { for: ['CE-06'] });
+      await noteContractCompany(lot, 'semass93', 'Empresa sem assinatura digital', 'draft', { for: ['CE-07'] });
     },
   },
   {
     flow: '9.4',
-    summary: '3 contratos em rascunho, cada um numa festa aceita própria com plano de pagamento em 3 parcelas (sinal pago); formalize o contrato (roteiro 9.3) e então teste o aditivo.',
-    run: noteDraftContractsWithPlan,
+    summary: '9 contratos formalizados, cada um numa festa aceita própria com plano de pagamento em 3 parcelas (sinal pago) e sem aditivo, 1 contrato ainda em rascunho e a outra empresa da massa.',
+    run: async (lot) => {
+      await noteDraftContractsWithPlan(lot, { for: [['CF-01', 'CE-01', 'CE-06'], ['CF-02'], ['CF-03'], ['CF-04'], ['CE-03'], ['CE-04'], ['CE-07'], ['CE-08'], ['CE-11']] }, 9);
+      const draft = await setupDraftContract(lot.api, lot.company.tenantId, contractTemplateName(lot.id));
+      lot.note('Contrato em rascunho', `contrato ainda não formalizado · identificador da festa: ${draft.eventId}`, { for: ['CE-02'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-12'] });
+    },
   },
   {
     flow: '9.5',
-    summary: '3 parceiros, 3 colaboradores e 3 modelos de contrato em rascunho, para gerar contrato com parceiro e com colaborador.',
+    summary: '3 parceiros, 3 colaboradores e 3 modelos de contrato em rascunho, para gerar contrato com parceiro e com colaborador; os logins do Portal; e a outra empresa da massa, com um contrato com parceiro de nome conhecido.',
     run: async (lot) => {
-      await notePartners(lot);
-      await noteCollaborators(lot);
+      await notePartners(lot, { for: [['CF-01', 'CF-04'], ['CF-03'], ['CE-01', 'CE-02', 'CE-03']] });
+      await noteCollaborators(lot, { for: [['CF-02'], ['CE-04'], []] });
       noteNamed(lot, 'Modelo de contrato', await contractTemplates(lot), () => 'rascunho, com uma cláusula');
+      await notePortalUsers(lot, { for: [['CE-05'], [], []] });
+      const other = await otherCompanyContracts(lot);
+      lot.note('Outra empresa: o contrato com parceiro dela', `${other.login} · parceiro: "${other.partner}"`, { for: ['CE-06'] });
     },
   },
   {
     flow: '9.6',
-    summary: '3 cláusulas ativas na biblioteca e o add-on de IA ligado na empresa, para pedir sugestão e revisão de cláusula (na stack de e2e a resposta vem do simulador de IA).',
+    summary: '3 cláusulas ativas na biblioteca e o add-on de IA ligado na empresa, para pedir sugestão e revisão de cláusula (na stack de e2e a resposta vem do simulador de IA), e uma empresa própria sem IA no plano.',
     run: async (lot) => {
       await feature(lot, 'feature_ai');
-      noteNamed(lot, 'Cláusula', await clauses(lot), () => 'ativa');
+      noteNamed(lot, 'Cláusula', await clauses(lot), () => 'ativa', { for: [['CF-03'], ['CE-06'], []] });
+      noteCompany(lot, { for: ['CF-01', 'CF-02', 'CE-02', 'CE-03', 'CE-05'] });
+      await noteContractCompany(lot, 'semia96', 'Empresa sem IA no plano', 'empty', { for: ['CE-01'] });
     },
   },
   {
     flow: '9.7',
-    summary: '3 contratos formalizados, cada um numa festa aceita própria e com a cláusula do modelo vigente, 3 cláusulas ativas na biblioteca para incluir ou substituir, 1 cláusula sem versão ativa e os logins de Administrador, Gestor e Financeiro.',
+    summary: '4 contratos formalizados, cada um numa festa aceita própria e com a cláusula do modelo vigente, 3 cláusulas ativas na biblioteca para incluir ou substituir, 1 cláusula sem versão ativa, os logins de Administrador, Gestor e Financeiro e a outra empresa da massa.',
     run: async (lot) => {
-      await noteClauseAddendumContracts(lot);
-      await roleUsers(lot);
+      await noteClauseAddendumContracts(lot, { for: [['CF-01', 'CE-06'], ['CF-02', 'CE-01'], ['CF-03'], ['CE-02', 'CE-03', 'CE-07'], ['CF-01'], [], [], ['CE-02']] });
+      await noteRoleUsers(lot, { for: [[], ['CE-04'], ['CE-04']] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-05'] });
     },
   },
   {
     flow: '9.8',
-    summary: '4 contratos formalizados, cada um numa festa aceita própria: 3 com plano de pagamento em 3 parcelas (uma com o sinal pago, uma toda em aberto, uma toda paga) e 1 sem plano; 3 pacotes no catálogo para a troca e os logins de Administrador, Gestor e Financeiro.',
+    summary: '8 festas com contrato, cada uma num ponto de partida: 3 com plano de pagamento em 3 parcelas (sinal pago, toda em aberto, toda paga) e 1 sem plano, formalizadas; mais 1 com o sinal pago e 1 com a equipe escalada e o mesmo colaborador noutra festa, formalizadas; 1 com o contrato em rascunho; 1 formalizada e cancelada; 3 pacotes no catálogo; os logins de Administrador, Gestor e Financeiro; uma empresa própria com contrato formalizado; e a outra empresa da massa.',
     run: async (lot) => {
-      await noteScopeAddendumContracts(lot);
+      await noteScopeAddendumContracts(lot, { for: [['CF-02'], ['CF-01', 'CE-02', 'CE-07'], ['CE-06'], ['CE-05'], ['CF-01'], [], [], ['CF-03'], ['CF-05'], ['CE-03'], ['CE-10']] });
       await roleUsers(lot);
+      await noteContractCompany(lot, 'teto98', 'Empresa para o limite de crédito', 'formalizedWithPlan', { for: ['CE-04'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-09'] });
     },
   },
   {
     flow: '9.9',
-    summary: '3 festas com contrato formalizado e sem aditivo, 1 festa com aditivo proposto por um Gestor e aguardando aprovação, 1 festa com aditivo já enviado ao cliente, 1 série de 4 ocorrências semanais com contrato-mestre formalizado, e os logins de Administrador, Gestor (sem formalizar contratos) e Financeiro.',
+    summary: '3 festas com contrato formalizado e sem aditivo, 3 festas com aditivo proposto por um Gestor e aguardando aprovação, 1 festa com aditivo já enviado ao cliente, 1 série de 4 ocorrências semanais com contrato-mestre formalizado, 1 festa com aditivo antigo pendente, os logins de Administrador, Gestor (sem formalizar contratos) e Financeiro, uma empresa própria com contrato formalizado e o login de Administrador, e a outra empresa da massa.',
     run: async (lot) => {
-      await noteSignedEventChanges(lot);
-      await roleUsers(lot);
+      await noteSignedEventChanges(lot, { for: [['CF-01', 'CF-04', 'CE-01', 'CE-11'], ['CF-02', 'CE-04'], ['CF-06'], ['CF-03', 'CE-07'], ['CE-08'], ['CE-05'], ['CE-02'], ['CF-05']] });
+      await noteLegacyPendingAddendums(lot, { for: [['CE-09']] }, 1);
+      await noteRoleUsers(lot, { for: [['CF-03', 'CE-05', 'CE-08'], ['CF-02', 'CE-04', 'CE-07'], []] });
+      await noteContractCompany(lot, 'quatro99', 'Empresa dos quatro olhos', 'formalizedWithAdmin', { for: ['CE-06'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-10'] });
     },
   },
   {
     flow: '9.10',
-    summary: '3 festas com contrato formalizado e plano em 3 parcelas (sinal pago), cada uma com um aditivo enviado pelo link de aceite (o link do cliente vai no arquivo do lote): data nova para aceitar, acréscimo de R$ 150 nas parcelas para recusar e local novo para corrigir; 1 festa com aditivo de um Gestor que precisa de aprovação, sem link; e os logins de Administrador, Gestor e Financeiro.',
+    summary: '3 festas com contrato formalizado e plano em 3 parcelas (sinal pago), cada uma com um aditivo enviado pelo link de aceite (o link do cliente vai no arquivo do lote): data nova para aceitar, acréscimo de R$ 150 nas parcelas para recusar e local novo para corrigir; 1 festa com aditivo de um Gestor que precisa de aprovação, sem link; 1 festa com aditivo enviado pelo link já vencido; uma empresa própria com contrato formalizado e aditivo enviado pelo link; os logins de Administrador, Gestor e Financeiro; e a outra empresa da massa.',
     run: async (lot) => {
-      await noteAddendumPublicLinks(lot);
+      await noteAddendumPublicLinks(lot, { for: [['CF-01', 'CE-06', 'CE-07', 'CE-08'], ['CF-02', 'CE-10'], ['CF-03', 'CE-03'], ['CE-01'], ['CE-04']] });
       await roleUsers(lot);
+      await noteContractCompany(lot, 'link910', 'Empresa para renomear com a página aberta', 'addendumLink', { for: ['CE-05'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-09'] });
     },
   },
   {
     flow: '9.11',
-    summary: '7 festas com contrato formalizado, cada uma num ponto de partida do estorno: aditivo de data nova formalizado e aplicado; plano todo pago e aditivo de acréscimo de R$ 300 em parcela extra, aplicado e com a parcela extra paga; aditivo só de cláusula formalizado; aditivo formalizado com os efeitos falhos (a festa mudou de local antes); aditivo enviado ao cliente e não assinado; aditivo de data seguido de outro aditivo de data, os dois aplicados (o conflito); aditivo de data aplicado com outro aditivo em rascunho; e os logins de Administrador, Gestor e Financeiro.',
+    summary: '7 festas com contrato formalizado, cada uma num ponto de partida do estorno: aditivo de data nova formalizado e aplicado; plano todo pago e aditivo de acréscimo de R$ 300 em parcela extra, aplicado e com a parcela extra paga; aditivo só de cláusula formalizado; aditivo formalizado com os efeitos falhos (a festa mudou de local antes); aditivo enviado ao cliente e não assinado; aditivo de data seguido de outro aditivo de data, os dois aplicados (o conflito); aditivo de data aplicado com outro aditivo em rascunho; os logins de Administrador, Gestor e Financeiro; uma empresa própria com o mesmo aditivo de parcela extra pago e o teto de crédito por cliente em R$ 100,00; e a outra empresa da massa.',
     run: async (lot) => {
-      await noteAddendumReversals(lot);
-      await roleUsers(lot);
+      await noteAddendumReversals(lot, { for: [['CF-01', 'CE-01', 'CE-02', 'CE-08'], ['CF-02'], ['CF-03', 'CE-08'], ['CE-03'], ['CE-07'], ['CE-05'], ['CE-04']] });
+      await noteRoleUsers(lot, { for: [[], ['CE-08'], ['CE-08']] });
+      await noteContractCompany(lot, 'teto911', 'Empresa para o teto de crédito', 'paidExtraAddendum', { for: ['CE-06'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-09'] });
     },
   },
   {
     flow: '9.12',
-    summary: '3 contratos formalizados, cada um numa festa aceita própria, com um aditivo antigo em rascunho marcado como "evento já alterado" (mudança de local), e os logins de Administrador, Gestor e Financeiro; o aviso do sino sai quando o sistema sobe depois da carga.',
+    summary: '3 contratos formalizados, cada um numa festa aceita própria, com um aditivo antigo em rascunho marcado como "evento já alterado" (mudança de local), os logins de Administrador, Gestor e Financeiro e a outra empresa da massa; o aviso do sino sai quando o sistema sobe depois da carga.',
     run: async (lot) => {
-      await noteLegacyPendingAddendums(lot);
-      await roleUsers(lot);
+      await noteLegacyPendingAddendums(lot, { for: [['CF-01', 'CF-02'], ['CF-01', 'CE-01'], ['CF-01', 'CE-02']] });
+      await noteRoleUsers(lot, { for: [[], ['CE-03'], ['CE-03']] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-04'] });
+      noteCompany(lot, { for: ['CE-05'] });
     },
   },
   {
     flow: '9.13',
-    summary: '3 festas com contrato formalizado e plano em 3 parcelas (sinal pago), cada uma com um aditivo em rascunho pronto para formalizar: data nova, acréscimo de R$ 200 nas parcelas em aberto e local novo numa festa que já mudou de local depois da proposta; e os logins de Administrador, Gestor e Financeiro.',
+    summary: '3 festas com contrato formalizado e plano em 3 parcelas (sinal pago), cada uma com um aditivo em rascunho pronto para formalizar: data nova, acréscimo de R$ 200 nas parcelas em aberto e local novo numa festa que já mudou de local depois da proposta; 1 série de 4 ocorrências com contrato-mestre formalizado; os logins de Administrador, Gestor e Financeiro; e a outra empresa da massa.',
     run: async (lot) => {
-      await noteAddendumEffects(lot);
-      await roleUsers(lot);
+      await noteAddendumEffects(lot, { for: [['CF-01'], ['CF-01'], ['CE-01', 'CE-02', 'CE-03']] });
+      const series = await signedSeries(lot, 100);
+      lot.note('Série com contrato-mestre formalizado', `4 ocorrências semanais a partir de ${brDate(series.anchor)} · identificador da primeira festa: ${series.eventId}`, { for: ['CE-05'] });
+      await noteRoleUsers(lot, { for: [[], ['CE-03'], []] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-04'] });
     },
   },
   {
     flow: '9.14',
-    summary: '3 festas com contrato formalizado e um aditivo de data nova em rascunho com o PDF gerado (para subir o PDF assinado, para enviar à assinatura digital, cancelar e reenviar, e para enviar e recolher), 1 festa com aditivo de um Gestor aprovado pelo Dono e 1 com aditivo de um Gestor que ainda precisa de aprovação, com o add-on de assinatura digital ligado; uma segunda empresa sem o add-on, com um aditivo em rascunho (o login dela vai no arquivo do lote); e os logins de Administrador, Gestor e Financeiro.',
+    summary: '4 festas com contrato formalizado e um aditivo de data nova em rascunho com o PDF gerado (para subir o PDF assinado, para enviar à assinatura digital, cancelar e reenviar, para enviar e recolher e para o envio em duas abas), 1 festa com aditivo de um Gestor aprovado pelo Dono e 1 com aditivo de um Gestor que ainda precisa de aprovação, com o add-on de assinatura digital ligado; uma segunda empresa sem o add-on, com um aditivo em rascunho (o login dela vai no arquivo do lote); os logins de Administrador, Gestor e Financeiro; e a outra empresa da massa.',
     run: async (lot) => {
-      await noteAddendumSignatures(lot);
-      await roleUsers(lot);
+      await noteAddendumSignatures(lot, { for: [['CF-01', 'CE-01'], ['CF-02', 'CF-03', 'CE-04', 'CE-08'], ['CE-07'], ['CE-03'], [], ['CE-02'], ['CE-05']] });
+      await noteRoleUsers(lot, { for: [[], ['CE-08'], []] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-09'] });
     },
   },
 ];

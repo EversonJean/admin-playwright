@@ -150,18 +150,35 @@ test.describe('Fluxo 11.2.3 — mídia recebida com falha no download', () => {
     expect(missingAttachment, 'o anexo que falhou na conversa').toBeTruthy();
     expect(goodAttachment!.mediaUrl).toBe(goodKey);
 
+    // O guardado vira botão que baixa o arquivo pelo back (não pelo ponteiro da Meta);
+    // o que falhou mostra o estado de indisponível, sem botão.
     await authPage.goto(`/app/conversations/${conversationId}`);
-    const goodLink = authPage.getByTestId(`conversation-attachment-${goodAttachment!.id}`);
-    await expect(goodLink).toBeVisible({ timeout: 30_000 });
-    await expect(goodLink).toContainText(fileName);
-    expect(await goodLink.getAttribute('href'), 'o link do anexo baixado não é o ponteiro da Meta').not.toContain(
-      'meta-media://',
+    const goodButton = authPage.locator(`button[data-testid="conversation-attachment-${goodAttachment!.id}"]`);
+    await expect(goodButton).toBeVisible({ timeout: 30_000 });
+    await expect(goodButton).toContainText(fileName);
+    const [fileResponse, download] = await Promise.all([
+      authPage.waitForResponse(
+        (r) =>
+          r.request().method() === 'GET' &&
+          r.url().includes(`/api/conversations/${conversationId}/attachments/${goodAttachment!.id}/file`),
+      ),
+      authPage.waitForEvent('download'),
+      goodButton.click(),
+    ]);
+    expect(fileResponse.status(), 'o arquivo vem do endpoint do back').toBe(200);
+    expect(download.suggestedFilename(), 'o download leva o nome do anexo').toBe(fileName);
+    const downloadedPath = await download.path();
+    expect(readFileSync(downloadedPath).equals(pdf), 'o arquivo baixado é o binário guardado').toBe(true);
+
+    const missingItem = authPage.getByTestId(`conversation-attachment-${missingAttachment!.id}`);
+    await expect(missingItem).toBeVisible();
+    await expect(missingItem, 'o anexo que falhou aparece como indisponível').toContainText(
+      'arquivo ainda não disponível',
     );
-    const missingLink = authPage.getByTestId(`conversation-attachment-${missingAttachment!.id}`);
-    await expect(missingLink).toBeVisible();
-    expect(await missingLink.getAttribute('href'), 'o anexo que falhou segue como ponteiro na tela').toContain(
-      `meta-media://${missingMediaId}`,
-    );
+    await expect(
+      authPage.locator(`button[data-testid="conversation-attachment-${missingAttachment!.id}"]`),
+      'o anexo que falhou não é clicável',
+    ).toHaveCount(0);
 
     // A segunda tentativa só sai depois da espera de 1 min.
     await expect
