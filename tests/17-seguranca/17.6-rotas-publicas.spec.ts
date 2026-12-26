@@ -612,7 +612,7 @@ test.describe('Fluxo 17.6 — Rotas públicas: saída escapada, tenant fechado e
       authApi,
       tenant,
     }) => {
-      // O fechamento exige `budgets.update` e o diálogo só abre depois dele;
+      // Aqui o diálogo é o do fechamento, que exige `budgets.update`;
       // nenhum perfil padrão tem `budgets.update` sem `events.update`. A tela
       // recebe a lista de permissions sem `events.update` (o back continua
       // valendo, conferido abaixo com um usuário Financial de verdade).
@@ -649,8 +649,9 @@ test.describe('Fluxo 17.6 — Rotas públicas: saída escapada, tenant fechado e
       authPage,
       authApi,
     }) => {
-      // O diálogo só abre logo depois do fechamento. O GET do link é segurado
-      // até o evento ser concluído pela máquina de estados, e então segue ao back.
+      // Aqui o diálogo é o do fechamento (o botão da aba "Dados do cliente" some no
+      // evento concluído). O GET do link é segurado até o evento ser concluído pela
+      // máquina de estados, e então segue ao back.
       let completedEventId: string | null = null;
       await authPage.route('**/api/events/*/form-link', async (route: Route) => {
         if (route.request().method() !== 'GET') return route.continue();

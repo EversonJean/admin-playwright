@@ -304,19 +304,25 @@ export function seedOutboundDispatchesDirect(input: {
 
 /**
  * Campanha "Festa de novo" `Suggested` (Etapa 121) direto no banco: o worker
- * diário que a gera precisa de festa passada com formulário e consentimento, e
- * roda a cada 24 h. Sem FK na tabela; `SourceEventId` é só referência.
+ * diário que a gera roda a cada 24 h. A festa concluída com o formulário e o
+ * consentimento é do spec: aprovar e regerar reconferem os dois pelo cliente e
+ * pelo `honoreeBirthDate` (YYYY-MM-DD), e sem eles vem 409
+ * `BirthdayCampaign.ContactNotAllowed`.
  */
 export function seedBirthdayCampaignDirect(input: {
   tenantId: string;
   clientId: string;
+  sourceEventId: string;
   honoreeFirstName: string;
+  honoreeBirthDate: string;
   messageText: string;
 }): string {
   const id = randomUUID();
   const safeTenant = input.tenantId.replace(/'/g, "''");
   const safeClient = input.clientId.replace(/'/g, "''");
+  const safeEvent = input.sourceEventId.replace(/'/g, "''");
   const safeName = input.honoreeFirstName.replace(/'/g, "''");
+  const safeBirth = input.honoreeBirthDate.replace(/'/g, "''");
   const safeText = input.messageText.replace(/'/g, "''");
   execSql(`
     INSERT INTO "BirthdayCampaigns"
@@ -324,8 +330,8 @@ export function seedBirthdayCampaignDirect(input: {
        "AgeTurning", "BirthdayYear", "BirthdayDate", "Status", "MessageText", "RenderedPreview",
        "GeneratedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
     VALUES
-      ('${id}', '${safeTenant}', '${safeClient}', gen_random_uuid(), '${safeName}',
-       (current_date + 70 - interval '6 years')::date,
+      ('${id}', '${safeTenant}', '${safeClient}', '${safeEvent}', '${safeName}',
+       '${safeBirth}',
        6, extract(year from current_date + 70)::int, (current_date + 70)::date, 1,
        '${safeText}', '${safeText}',
        now(), now(), now(), false);

@@ -9,8 +9,9 @@ import {
   apiCreateContactIdentity,
   apiSetAiFeature,
 } from '../../helpers/api-entities';
-import { apiCreateBudget } from '../../helpers/api-event-flow';
+import { apiCreateBudget, apiIssueEventFormLink, createPublicApiContext } from '../../helpers/api-event-flow';
 import {
+  completeEventInThePastDirect,
   enableFeatureFlagDirect,
   seedApprovedWhatsAppTemplateDirect,
   seedBirthdayCampaignDirect,
@@ -28,6 +29,7 @@ import {
   superAdminStepUp,
 } from '../../helpers/platform-operators';
 import { apiErrorCodes, assertOk, readJson } from '../../helpers/response';
+import { setupAcceptedEvent } from '../../helpers/setup-flows';
 import { uniqueMobilePhone } from '../../helpers/test-data';
 import { snack } from '../../helpers/ui';
 import {
@@ -543,10 +545,35 @@ test.describe('Fluxo 17.11 — WhatsApp pelo canal do tenant e modelos por WABA'
 
     const phone = `+55${uniqueMobilePhone()}`;
     const client = await apiCreateClient(authApi, { phone: digitsOf(phone).slice(2) });
+
+    // A família autorizou o contato no formulário da festa, que já aconteceu.
+    const birth = new Date(Date.now() + 70 * 86_400_000);
+    birth.setUTCFullYear(birth.getUTCFullYear() - 6);
+    const honoreeBirthDate = birth.toISOString().slice(0, 10);
+    const { eventId } = await setupAcceptedEvent(authApi, { clientId: client.id });
+    const { token } = await apiIssueEventFormLink(authApi, eventId);
+    const publicApi = await createPublicApiContext();
+    try {
+      const form = await publicApi.put(`/api/public/events/${token}/form`, {
+        data: {
+          birthdayChildName: 'Lia',
+          birthdayChildBirthDate: honoreeBirthDate,
+          reengagementConsent: true,
+          isConfirmed: true,
+        },
+      });
+      await assertOk(form, 'PUT público com o consentimento');
+    } finally {
+      await publicApi.dispose();
+    }
+    completeEventInThePastDirect(eventId, 24);
+
     const campaignId = seedBirthdayCampaignDirect({
       tenantId: tenant.tenantId,
       clientId: client.id,
+      sourceEventId: eventId,
       honoreeFirstName: 'Lia',
+      honoreeBirthDate,
       messageText: 'Que tal repetir a festa do ano passado?',
     });
 

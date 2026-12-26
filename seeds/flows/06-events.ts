@@ -568,7 +568,7 @@ export const eventSeeds: FlowSeed[] = [
       const events = await acceptedEvents(lot);
       const links = await formLinks(lot, events);
       noteEvents(lot, 'aceita', events, (_, i) => `link do formulário: ${links[i]}`);
-      // A janela do link só abre logo depois de "Fechar orçamento" (CF-02).
+      // Festa sem link ainda: ele nasce na janela do "Fechar orçamento" (CF-02 e CE-05).
       noteBudgets(lot, 'rascunho', await draftBudgets(lot, 60));
     },
   },
