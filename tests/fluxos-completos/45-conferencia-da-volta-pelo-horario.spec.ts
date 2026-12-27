@@ -54,7 +54,9 @@ import { createReturnCheckType, takeRentalToUse } from '../../seeds/lib/return-c
  * (o aviso da locação abre a conferência no Portal).
  *
  * [NOTA] O relógio não se simula no e2e: as locações e as festas nascem com o horário no
- * passado e o `ReturnCheckDueWorker` roda pelo "Rodar agora" do painel.
+ * passado e o `ReturnCheckDueWorker` roda pelo "Rodar agora" do painel. Os avisos esperam
+ * das 22h às 8h no fuso da empresa (`NoticeQuietHours` do back): das 21:45 às 8h os testes
+ * são pulados, porque o aviso não sairia ou o teste poderia atravessar as 22h.
  *
  * O spec afirma o plano; divergência é falha de código, não de asserção.
  */
@@ -64,6 +66,8 @@ const test = mergeTests(authTest, superAdminTest);
 const WORKER = 'ReturnCheckDueWorker';
 /** Despertar do worker (até 60 s) + consulta do pedido (até 50 s) + o ciclo, com folga. */
 const WORKER_POLL = { timeout: 240_000, intervals: [5_000] };
+
+const TEST_TIMEOUT = 900_000;
 
 /** O instante de `hours` horas atrás, na hora cheia do fuso da empresa. */
 function tenantHoursAgo(hours: number): { date: string; time: string } {
@@ -110,6 +114,13 @@ async function setupChairs(api: APIRequestContext, quantity: number) {
   return apiCreateEquipmentUnitBatch(api, { equipmentTypeId, quantity, assetCodePrefix: 'HVO-' });
 }
 
+/** O silêncio dos avisos (22h às 8h) vale agora ou começa nos 15 min que o teste pode levar. */
+function isNearQuietHours(): boolean {
+  const now = tenantHoursAgo(0).time;
+  const latestEnd = tenantHoursAgo(-TEST_TIMEOUT / 3_600_000).time;
+  return now < '08:00' || now >= '22:00' || latestEnd >= '22:00';
+}
+
 /** Festa encerrada há `hoursAgo` horas; a que viraria o dia termina às 23:59 do dia em que começou. */
 function setupPastParty(api: APIRequestContext, material: PartyMaterial, hoursAgo: number): Promise<string> {
   const start = tenantHoursAgo(hoursAgo + 2);
@@ -127,13 +138,18 @@ async function noticesOf(api: APIRequestContext, type: string, contextEntityId: 
 }
 
 test.describe('Fluxo completo 45 — Conferência da volta que abre pelo horário', () => {
+  test.skip(
+    () => isNearQuietHours(),
+    'Os avisos da conferência da volta esperam das 22h às 8h (America/Sao_Paulo); rode entre 8h e 21:45.',
+  );
+
   test('@flow E4: past the pickup the worker opens the check without changing the rental, notifies the crew in the Portal and on WhatsApp and the managers; without a crew only the managers; the late one notifies the manager once; E20: the notice opens the check in the Portal', async ({
     authApi,
     tenant,
     superAdminApi,
     browser,
   }) => {
-    test.setTimeout(900_000);
+    test.setTimeout(TEST_TIMEOUT);
     enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
     enableFeatureFlagDirect(tenant.tenantId, 'feature_whatsapp');
     const phoneNumberId = seedWhatsappChannelDirect(tenant.tenantId);
@@ -220,7 +236,7 @@ test.describe('Fluxo completo 45 — Conferência da volta que abre pelo horári
     tenant,
     superAdminApi,
   }) => {
-    test.setTimeout(900_000);
+    test.setTimeout(TEST_TIMEOUT);
     enableFeatureFlagDirect(tenant.tenantId, 'feature_equipment_rental');
     enableFeatureFlagDirect(tenant.tenantId, 'feature_stock');
     await apiCompleteOnboarding(authApi);
