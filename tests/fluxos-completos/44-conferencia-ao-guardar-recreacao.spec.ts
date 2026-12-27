@@ -36,7 +36,7 @@ import { createReturnCheckProduct } from '../../seeds/lib/return-check';
 /**
  * Fluxo: fluxos-completos/44 — Conferência da volta do material da recreação
  * Diagrama: docs/fluxos/completo-44-conferencia-ao-guardar-recreacao.mmd
- * Plano: docs/implementar/PLANO-CONFERENCIA-AO-GUARDAR.md §5 (CG-C)
+ * Plano: docs/implementados/PLANO-CONFERENCIA-AO-GUARDAR.md §5 (CG-C)
  *
  * Registro e2e: E3 (12 fantasias, da conferência ao estoque), E13 (o líder já lançou),
  * E14 (card "Conferir material" do Portal), E15 (cancelada, metros e sem quantidade) e

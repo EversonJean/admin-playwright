@@ -50,7 +50,7 @@ import { createReturnCheckType, takeRentalToUse } from '../../seeds/lib/return-c
 /**
  * Fluxo: negócio 13.15 — Conferência da volta no Portal
  * Diagrama: docs/fluxos/negocio-13.15-conferencia-da-volta-no-portal.mmd
- * Plano: docs/implementar/PLANO-CONFERENCIA-AO-GUARDAR.md §7 (CG-E)
+ * Plano: docs/implementados/PLANO-CONFERENCIA-AO-GUARDAR.md §7 (CG-E)
  *
  * Registro e2e: E5 (a equipe confere e conclui), E19 (foto do dano e quem desfaz a marca
  * de quem) e E20 (o Início junta as duas; quem só consulta e quem é recusado). O aviso

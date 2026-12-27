@@ -23,7 +23,7 @@ import {
 /**
  * Fluxo: negócio 15.4 — Unidade para revisar
  * Diagrama: docs/fluxos/negocio-15.4-unidade-para-revisar.mmd
- * Plano: docs/implementar/PLANO-CONFERENCIA-AO-GUARDAR.md §9 (CG-G); decisão 52
+ * Plano: docs/implementados/PLANO-CONFERENCIA-AO-GUARDAR.md §9 (CG-G); decisão 52
  *
  * Registro e2e: E26 (o selo nasce na terceira volta com problema e sai com a manutenção)
  * e E27 (quem só consulta e quem não chega à unidade).

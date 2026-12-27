@@ -51,7 +51,7 @@ import { createReturnCheckType, takeRentalToUse } from '../../seeds/lib/return-c
 /**
  * Fluxo: fluxos-completos/43 — Conferência da volta da locação
  * Diagrama: docs/fluxos/completo-43-conferencia-ao-guardar-locacao.mmd
- * Plano: docs/implementar/PLANO-CONFERENCIA-AO-GUARDAR.md §4 (CG-B)
+ * Plano: docs/implementados/PLANO-CONFERENCIA-AO-GUARDAR.md §4 (CG-B)
  *
  * Registro e2e: E1 (conferir 20 cadeiras e um pula-pula e os efeitos), E2 (encontrada e
  * baixa), E9 e E12 (a próxima locação com a unidade perdida ou baixada), E29 (perdida

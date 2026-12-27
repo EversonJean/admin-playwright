@@ -28,7 +28,7 @@ import { takeRentalToUse } from '../../seeds/lib/return-check';
 /**
  * Fluxo: fluxos-completos/46 — Checklist do brinquedo montado pela IA
  * Diagrama: docs/fluxos/completo-46-checklist-do-brinquedo-por-ia.mmd
- * Plano: docs/implementar/PLANO-CONFERENCIA-AO-GUARDAR.md §8 (CG-F)
+ * Plano: docs/implementados/PLANO-CONFERENCIA-AO-GUARDAR.md §8 (CG-F)
  *
  * Registro e2e: E6 (rascunho, aceitar dois e salvar), E22 (o aceito chega à conferência
  * da volta), E23 (quem não pode e a empresa sem a locação) e E24 (foto, manual e franquia).

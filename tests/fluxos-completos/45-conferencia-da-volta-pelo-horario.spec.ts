@@ -48,7 +48,7 @@ import { createReturnCheckType, takeRentalToUse } from '../../seeds/lib/return-c
 /**
  * Fluxo: fluxos-completos/45 — Conferência da volta que abre pelo horário
  * Diagrama: docs/fluxos/completo-45-conferencia-da-volta-pelo-horario.mmd
- * Plano: docs/implementar/PLANO-CONFERENCIA-AO-GUARDAR.md §6 (CG-D)
+ * Plano: docs/implementados/PLANO-CONFERENCIA-AO-GUARDAR.md §6 (CG-D)
  *
  * Registro e2e: E4 (a retirada passou), E17 (a festa acabou) e a parte do aviso da E20
  * (o aviso da locação abre a conferência no Portal).
