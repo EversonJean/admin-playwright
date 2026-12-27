@@ -164,6 +164,23 @@ export function forceFeatureFlagOffDirect(tenantId: string, entitlementKey: stri
 }
 
 /**
+ * Grava a franquia numérica do tenant (ex.: `max_ai_images_per_month`), que vence a
+ * do plano. Vale o mesmo alerta do `enableFeatureFlagDirect`: só no começo do teste.
+ */
+export function setQuotaDirect(tenantId: string, entitlementKey: string, value: number): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeKey = entitlementKey.replace(/'/g, "''").toLowerCase();
+  execSql(`
+    INSERT INTO "AddonActivations"
+      ("Id", "TenantId", "AddonCode", "EntitlementKey", "Type", "ValueNumber",
+       "IsActive", "ActivatedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      (gen_random_uuid(), '${safeTenant}', 'e2e_test', '${safeKey}', 'Number', ${Math.trunc(value)},
+       true, now(), now(), now(), false);
+  `);
+}
+
+/**
  * Cria um WhatsAppTemplate Approved direto no banco — necessario pros
  * specs de outbound (11.2) ja que templates sao cross-tenant gerenciados
  * por SuperAdmin, e o fixture `tenant` so cria admin de tenant. Devolve

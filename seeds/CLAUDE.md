@@ -13,6 +13,7 @@ Carga de **massa de teste manual**: cria, na aplicação que já está no ar, um
 | `lib/builders.ts` | construtores: cadastro (um por lote, `lot.once`) e movimento (novo a cada chamada) |
 | `lib/notes.ts` | anotações do relatório do lote, no nome que a pessoa vê na tela |
 | `lib/checkout.ts` | o checkout da festa que os fluxos 6.18 a 6.21, 12.3 e 13.10 dividem: modelo, festas do escritório, festas de hoje com equipe no Portal, as sugestões da IA (6.21), a avaliação do cliente que vai à Voz do cliente (12.3) e o ponto de partida do fluxo completo FC-38. Fica em `lib/` porque um arquivo de área importar o outro fecharia um ciclo |
+| `lib/return-check.ts` | a conferência da volta que os fluxos 13.15, 15.4, FC-43, FC-44 e FC-45 dividem: tipo de equipamento e produto com passos "Ao guardar, na volta", a locação levada a "Em uso" e a volta conferida com data recuada (15.4). Fica em `lib` porque o `full-flows.ts` importa o `13-portal.ts` |
 | `flows/<NN>-<area>.ts` | uma entrada `FlowSeed` por fluxo da área; `flows/full-flows.ts` para os `FC-NN`; `flows/index.ts` junta tudo |
 
 ## Forma de um seed novo
@@ -55,7 +56,7 @@ No arquivo da área (`flows/05-budgets.ts`), uma entrada por fluxo, com o **mesm
 - Usuário de perfil, de Portal e Super Admin nascem por SQL com a senha `Dev12345!`, copiando o hash do `superadmin@dev.local`: banco sem o seed de desenvolvimento não tem de onde copiar.
 - O back e o banco têm de ser o mesmo par: carga confirmando e-mail num banco e back lendo outro morre em `Auth.EmailNotVerified` (o `lot.ts` diz isso no erro). Para a aplicação de dev, `--db` com o banco dela.
 - `apiCreateBudget` com `packageId` e a mesma atividade em `activityIds` cria o pacote E uma linha avulsa: a atividade entra em dobro no total, e a metade avulsa congela o preço. Orçamento só com pacote passa `activityIds: []` (fluxo 5.12, 2026-12-12).
-- Festa de hoje ou de amanhã não nasce por orçamento (a validade vai até a véspera): o `setupAcceptedEvent` cria no futuro e move a data. Datas da massa saem de `dayPlus`, sempre à frente.
+- Festa de hoje ou de amanhã não nasce por orçamento (a validade vai até a véspera): o `setupAcceptedEvent` cria no futuro e move a data. Datas da massa saem de `dayPlus`, sempre à frente (a volta conferida do 15.4 é a exceção: datas passadas).
 - Fluxos com festa de hoje no mesmo lote que escalam a mesma pessoa conflitam por horário (409 `Schedule.H1`): cada fluxo usa um horário próprio e manda `overrideReason` no assign (13.13 x 6.29, 2026-12-24).
 
 ## Veja também

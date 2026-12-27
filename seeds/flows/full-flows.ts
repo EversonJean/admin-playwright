@@ -1,6 +1,7 @@
 import {
   apiCreateEquipmentType,
   apiCreateEquipmentUnit,
+  apiCreateEquipmentUnitBatch,
   apiCreateRental,
   apiCreateVehicle,
   apiTransitionRental,
@@ -8,8 +9,22 @@ import {
   putRentalLogistics,
   scheduleRentalPreparation,
 } from '../../helpers/rental-preparation';
-import { PreparationStepInput } from '../../helpers/api-entities';
-import { createPublicApiContext } from '../../helpers/api-event-flow';
+import {
+  apiCreateActivity,
+  apiCreateProduct,
+  apiSetAiFeature,
+  apiSetSettingParameter,
+  PreparationStepInput,
+} from '../../helpers/api-entities';
+import {
+  apiAssignCollaborator,
+  apiCompleteEvent,
+  apiConfirmCollaborator,
+  apiStartEvent,
+  createPublicApiContext,
+} from '../../helpers/api-event-flow';
+import { apiCancelEvent } from '../../helpers/event-history';
+import { tenantDayPlus } from '../../helpers/rain-plan';
 import {
   apiAcceptRentalTermByLink,
   apiIssueRentalHandoverTerm,
@@ -17,6 +32,7 @@ import {
   rentalTermPublicUrl,
 } from '../../helpers/rental-handover-term';
 import { assertOk } from '../../helpers/response';
+import { setupAcceptedEvent } from '../../helpers/setup-flows';
 import {
   acceptedEvents,
   acceptedEventsAt,
@@ -56,6 +72,7 @@ import {
   noteRoleUsers,
 } from '../lib/notes';
 import { brDate, dayPlus, randomCnpj } from '../lib/random';
+import { createReturnCheckProduct, createReturnCheckType, takeRentalToUse } from '../lib/return-check';
 import { noteDateReviewEvents } from './12-dashboard';
 import { noteChecklistWithPortal } from './13-portal';
 import { noteRentals } from './15-rentals';
@@ -318,6 +335,217 @@ async function noteHandoverTermRentals(lot: Lot): Promise<void> {
   }
 }
 
+/**
+ * Conferência da volta da locação (FC-43, Etapa 388), três vezes:
+ * - uma locação EM USO com 20 cadeirinhas e um pula-pula, os dois tipos com
+ *   passos "Ao guardar" e o pula-pula com 8 estacas contadas na volta;
+ * - a PRÓXIMA locação, RESERVADA 3 dias depois, com a primeira cadeirinha e o
+ *   pula-pula da anterior (as unidades que o roteiro perde na volta);
+ * - uma locação EM USO de um tipo sem nada a conferir na volta.
+ * Sobram 3 cadeirinhas e um pula-pula livres, para a troca.
+ */
+async function noteReturnCheckRentals(lot: Lot): Promise<void> {
+  await feature(lot, 'feature_equipment_rental');
+  const cs = await clients(lot);
+  const chairName = `Cadeirinha infantil ${lot.id}`;
+  const bouncerName = `Pula-pula ${lot.id}`;
+  const speakerName = `Caixa de som ${lot.id}`;
+  const chairType = await createReturnCheckType(lot, {
+    name: chairName,
+    code: 'CVO',
+    category: 'Furniture',
+    steps: [
+      { title: 'Assento e encosto sem rachadura', category: 'Safety', isMandatory: true, requiresPhoto: false, failAction: 'OpenDamage' },
+      { title: 'Limpa antes de empilhar', category: 'Cleaning', isMandatory: false, requiresPhoto: false, failAction: 'RequireCleaning' },
+    ],
+  });
+  const bouncerType = await createReturnCheckType(lot, {
+    name: bouncerName,
+    code: 'PVO',
+    category: 'Inflatable',
+    stakes: 8,
+    steps: [
+      { title: 'Lona seca antes de dobrar', category: 'Cleaning', isMandatory: true, requiresPhoto: false, failAction: 'RequireCleaning' },
+      { title: 'Fotografar a lona aberta', category: 'Safety', isMandatory: true, requiresPhoto: true, failAction: 'OpenDamage' },
+    ],
+  });
+  const speakerType = (await apiCreateEquipmentType(lot.api, { name: speakerName })).id;
+  lot.note(
+    'Tipos com conferência da volta',
+    `${chairName} ("Assento e encosto sem rachadura", obrigatório, e "Limpa antes de empilhar") · ${bouncerName} ("Lona seca antes de dobrar", "Fotografar a lona aberta", que exige foto, e 8 estacas contadas na volta)`,
+  );
+  lot.note('Tipo sem nada a conferir na volta', speakerName);
+
+  const perRental = 20;
+  const chairs = await apiCreateEquipmentUnitBatch(lot.api, {
+    equipmentTypeId: chairType,
+    quantity: perRental * RECORDS_PER_FLOW + 3,
+    assetCodePrefix: 'CVO-',
+  });
+  const bouncers = await apiCreateEquipmentUnitBatch(lot.api, {
+    equipmentTypeId: bouncerType,
+    quantity: RECORDS_PER_FLOW + 1,
+    assetCodePrefix: 'PVO-',
+  });
+  lot.note(
+    'Unidades livres para a troca',
+    [...chairs.slice(perRental * RECORDS_PER_FLOW), ...bouncers.slice(RECORDS_PER_FLOW)].map((u) => u.assetCode).join(', '),
+  );
+
+  for (let i = 0; i < RECORDS_PER_FLOW; i++) {
+    const client = cs[i]!;
+    const mine = chairs.slice(i * perRental, (i + 1) * perRental);
+    const bouncer = bouncers[i]!;
+    const useDate = dayPlus(2 + i * 7);
+    const inUse = await apiCreateRental(lot.api, {
+      clientId: client.id,
+      deliveryDate: useDate,
+      unitIds: [...mine.map((u) => u.id), bouncer.id],
+    });
+    await takeRentalToUse(lot, inUse.id);
+    lot.note(
+      `Locação ${i + 1} para a volta (em uso)`,
+      `${inUse.rentalNumber} · 20 cadeirinhas (${mine[0]!.assetCode} a ${mine[perRental - 1]!.assetCode}) e o pula-pula ${bouncer.assetCode} · cliente ${client.name} · entrega em ${brDate(useDate)}`,
+    );
+
+    const nextDate = dayPlus(5 + i * 7);
+    const next = await apiCreateRental(lot.api, {
+      clientId: cs[(i + 1) % cs.length]!.id,
+      deliveryDate: nextDate,
+      unitIds: [mine[0]!.id, bouncer.id],
+    });
+    await apiTransitionRental(lot.api, next.id, 'Reserved');
+    lot.note(
+      `Próxima locação ${i + 1} (reservada)`,
+      `${next.rentalNumber} · cadeirinha ${mine[0]!.assetCode} e pula-pula ${bouncer.assetCode}, os mesmos da Locação ${i + 1} · entrega em ${brDate(nextDate)}`,
+    );
+
+    const speaker = await apiCreateEquipmentUnit(lot.api, speakerType);
+    const plain = await apiCreateRental(lot.api, { clientId: client.id, deliveryDate: useDate, unitIds: [speaker.id] });
+    await takeRentalToUse(lot, plain.id);
+    lot.note(
+      `Locação ${i + 1} sem nada a conferir (em uso)`,
+      `${plain.rentalNumber} · ${speakerName} · patrimônio ${speaker.assetCode} · cliente ${client.name}`,
+    );
+  }
+}
+
+/**
+ * Conferência da volta do material da recreação (FC-44, Etapa 389). As quatro
+ * festas são de HOJE, com os mesmos três produtos:
+ * - fantasia: 12 un, com lançamento no estoque;
+ * - túnel: sem quantidade na lista, com lançamento no estoque;
+ * - tapete: 6 m, fora do material das atividades, sem lançamento no estoque.
+ *
+ * [NOTA] O vínculo "só checklist" entra na lista SEM quantidade; as 12 fantasias
+ * vêm de um item acrescentado do mesmo produto, que a conferência soma.
+ *
+ * [NOTA] O atraso vai a 720 min (Etapa 390): com os 60 do padrão, a festa que já
+ * acabou abriria a conferência sozinha antes de o roteiro clicar em "Iniciar".
+ */
+async function noteReturnCheckParties(lot: Lot): Promise<void> {
+  await feature(lot, 'feature_stock');
+  await apiSetSettingParameter(lot.api, 'EVENT_RETURN_CHECK_LAG_MINUTES', 720);
+  const cs = await clients(lot);
+  const leaders = await portalUsers(lot);
+  const costumeName = `Fantasia de pirata ${lot.id}`;
+  const tunnelName = `Túnel de tecido ${lot.id}`;
+  const matName = `Tapete de EVA ${lot.id}`;
+  const ballName = `Bola de vinil ${lot.id}`;
+  const costume = await createReturnCheckProduct(lot, {
+    name: costumeName,
+    unit: 'un',
+    unitCost: 25,
+    stock: 40,
+    steps: [
+      { title: 'Costura e botões inteiros', category: 'Safety', isMandatory: true, requiresPhoto: false, failAction: 'OpenDamage' },
+      { title: 'Lavar antes de guardar', category: 'Cleaning', isMandatory: false, requiresPhoto: false, failAction: 'RequireCleaning' },
+    ],
+  });
+  const tunnel = await createReturnCheckProduct(lot, {
+    name: tunnelName,
+    unit: 'un',
+    unitCost: 80,
+    stock: 10,
+    steps: [{ title: 'Tecido sem rasgo', category: 'Safety', isMandatory: true, requiresPhoto: false, failAction: 'OpenDamage' }],
+  });
+  const mat = await createReturnCheckProduct(lot, {
+    name: matName,
+    unit: 'm',
+    unitCost: 30,
+    steps: [{ title: 'Seco antes de enrolar', category: 'Cleaning', isMandatory: true, requiresPhoto: false, failAction: 'RequireCleaning' }],
+  });
+  const ball = await createReturnCheckProduct(lot, { name: ballName, unit: 'un', unitCost: 5, steps: [] });
+  lot.note(
+    'Produtos com conferência da volta',
+    `${costumeName} (12 un por festa; "Costura e botões inteiros", obrigatório, e "Lavar antes de guardar") · ${tunnelName} (sem quantidade na lista; "Tecido sem rasgo", obrigatório) · ${matName} (6 m por festa, sem lançamento no estoque; "Seco antes de enrolar", obrigatório)`,
+  );
+  lot.note('Produto reutilizável sem nada a conferir na volta', ballName);
+
+  const pirates = await apiCreateActivity(lot.api, {
+    name: `Caça ao tesouro pirata ${lot.id}`,
+    activityProducts: [costume, tunnel].map((productId) => ({ productId, qtyPerChild: 1, isChecklistOnly: true })),
+  });
+  const games = await apiCreateActivity(lot.api, {
+    name: `Jogos com bola ${lot.id}`,
+    activityProducts: [{ productId: ball, qtyPerChild: 1, isChecklistOnly: true }],
+  });
+
+  const party = async (label: string, day: number, hour: number, activityId: string): Promise<string> => {
+    const client = cs[hour % cs.length]!;
+    const start = String(hour).padStart(2, '0');
+    const end = String(hour + 2).padStart(2, '0');
+    const { eventId } = await setupAcceptedEvent(lot.api, {
+      clientId: client.id,
+      activityIds: [activityId],
+      budget: {
+        eventDate: tenantDayPlus(day),
+        startTime: `${start}:00`,
+        endTime: `${end}:00`,
+        childrenCount: 12,
+        eventLocation: `Salão ${label} ${lot.id}`,
+      },
+    });
+    if (activityId === pirates.id) {
+      for (const extra of [
+        { title: costumeName, quantity: 12, unit: 'un', productId: costume },
+        { title: matName, quantity: 6, unit: 'm', productId: mat },
+      ]) {
+        await assertOk(
+          await lot.api.post(`/api/events/${eventId}/material-checklist/items`, { data: { activityId, ...extra } }),
+          'item extra do material',
+        );
+      }
+    }
+    return eventId;
+  };
+  // leaders[0] já lidera a festa do fluxo 6.29 no mesmo horário (Schedule.H1); as festas 1 e 3 não se cruzam.
+  const leaderOf = (i: number) => leaders[i === 1 ? 1 : 2]!;
+  const describe = (label: string, day: number, hour: number, i: number, detail: string): string =>
+    `Salão ${label} ${lot.id} · cliente ${cs[hour % cs.length]!.name} · ${brDate(tenantDayPlus(day))} às ${String(hour).padStart(2, '0')}:00${i < 0 ? '' : ` · líder ${leaderOf(i).name}`} · ${detail}`;
+
+  for (const [i, status] of (['em andamento', 'encerrada', 'encerrada'] as const).entries()) {
+    const label = `Festa ${i + 1}`;
+    const hour = 8 + i * 3;
+    const leader = leaderOf(i);
+    const eventId = await party(label, 0, hour, pirates.id);
+    await apiAssignCollaborator(lot.api, eventId, leader.collaboratorId, {
+      isLeader: true,
+      overrideReason: 'Massa da conferência da volta',
+    });
+    await apiConfirmCollaborator(lot.api, eventId, leader.collaboratorId);
+    await apiStartEvent(lot.api, eventId);
+    if (status === 'encerrada') await apiCompleteEvent(lot.api, eventId);
+    lot.note(`${label} (hoje, ${status})`, describe(label, 0, hour, i, 'conferência por iniciar'));
+  }
+  await party('Festa 4', 0, 17, pirates.id);
+  lot.note('Festa 4 (hoje, agendada)', describe('Festa 4', 0, 17, -1, 'para remarcar e cancelar'));
+  await party('Festa sem conferência', 0, 19, games.id);
+  lot.note('Festa sem nada a conferir (hoje, agendada)', describe('Festa sem conferência', 0, 19, -1, `só ${ballName}`));
+  await party('Festa futura', 5, 14, pirates.id);
+  lot.note('Festa futura (agendada)', describe('Festa futura', 5, 14, -1, 'a conferência ainda não abre'));
+}
+
 /** FC-38: o checkout da festa, do Portal à revisão do gestor e à Voz do cliente. */
 async function noteFullFlowCheckout(lot: Lot): Promise<void> {
   await noteRoleUsers(lot);
@@ -338,6 +566,161 @@ async function noteFullFlowCheckout(lot: Lot): Promise<void> {
   lot.note('Checkout da festa', `ligado · seis itens sugeridos + "${CHECKOUT_MANDATORY_ITEM}" (obrigatório) · regra "${PORTAL_CHECKOUT_RULE_TITLE}" no tobogã locado`);
   lot.note('Voz do cliente', 'ligada em Configurações → Central de IA; menu "Voz do cliente", aba "Retornos", filtro "No local"');
   lot.note('Plano sem IA', 'esta empresa tem o add-on de IA; para o checkout sem sugestões, carregue um lote só do 13.10 (npm run seed -- 13.10)');
+}
+
+/** Data e hora cheia de `hours` horas atrás, no fuso do tenant (America/Sao_Paulo). */
+function tenantHoursAgo(hours: number): { date: string; time: string } {
+  const at = new Date(Date.now() - hours * 3_600_000);
+  const timeZone = 'America/Sao_Paulo';
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
+  const hour = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(at);
+  return { date, time: `${hour}:00` };
+}
+
+/** `iso` (YYYY-MM-DD) deslocada de `days` dias. */
+function shiftDay(iso: string, days: number): string {
+  return new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * A conferência que abre pelo horário (FC-45, Etapa 390). O sistema abre sozinho
+ * só o que venceu nas últimas 48 h, então a massa nasce no passado:
+ * - locações em uso: retirada há 2 h (com motorista na retirada), há 40 h (sem
+ *   equipe, já atrasada), amanhã (para remarcar) e há 4 dias (fora da janela);
+ * - festas: acabou há 14 h (com líder), há 40 h (líder sem confirmar, já
+ *   atrasada) e há 14 h, cancelada.
+ *
+ * [NOTA] As 14 h e as 40 h valem com o atraso padrão (60 min) e com os 720 min que
+ * o FC-44 grava, para os dois fluxos caberem no mesmo lote.
+ */
+async function noteScheduledReturnChecks(lot: Lot): Promise<void> {
+  await feature(lot, 'feature_equipment_rental');
+  const cs = await clients(lot);
+  const team = await portalUsers(lot);
+  const chairName = `Cadeirinha da volta ${lot.id}`;
+  const chairType = await createReturnCheckType(lot, {
+    name: chairName,
+    code: 'HVO',
+    category: 'Furniture',
+    steps: [
+      { title: 'Assento e encosto sem rachadura', category: 'Safety', isMandatory: true, requiresPhoto: false, failAction: 'OpenDamage' },
+    ],
+  });
+  const chairs = await apiCreateEquipmentUnitBatch(lot.api, { equipmentTypeId: chairType, quantity: 4, assetCodePrefix: 'HVO-' });
+  const driver = team[0]!;
+  const recent = tenantHoursAgo(2);
+  const late = tenantHoursAgo(40);
+  const pickups = [
+    { ...recent, crew: true, detail: `motorista da retirada ${driver.name}` },
+    { ...late, crew: false, detail: 'sem equipe na retirada, já atrasada' },
+    { date: tenantDayPlus(1), time: '20:00', crew: false, detail: 'para remarcar a retirada' },
+    { date: tenantDayPlus(-4), time: '18:00', crew: false, detail: 'retirada há 4 dias: não abre sozinha' },
+  ];
+  for (const [i, pickup] of pickups.entries()) {
+    const client = cs[i % cs.length]!;
+    const unit = chairs[i]!;
+    const rental = await apiCreateRental(lot.api, {
+      clientId: client.id,
+      deliveryDate: shiftDay(pickup.date, i === 2 ? -2 : -1),
+      unitIds: [unit.id],
+      pickupDate: pickup.date,
+      pickupTime: `${pickup.time}:00`,
+    });
+    if (pickup.crew) {
+      await assertOk(
+        await putRentalLogistics(lot.api, rental.id, [
+          { kind: 'Pickup', crew: [{ collaboratorId: driver.collaboratorId, isDriver: true }] },
+        ]),
+        'equipe da retirada',
+      );
+    }
+    await takeRentalToUse(lot, rental.id);
+    lot.note(
+      `Locação ${i + 1} (em uso)`,
+      `${rental.rentalNumber} · ${chairName} · patrimônio ${unit.assetCode} · cliente ${client.name} · retirada em ${brDate(pickup.date)} às ${pickup.time} · ${pickup.detail}`,
+    );
+  }
+
+  const tunnelName = `Túnel da volta ${lot.id}`;
+  const tunnel = await createReturnCheckProduct(lot, {
+    name: tunnelName,
+    unit: 'un',
+    unitCost: 80,
+    steps: [{ title: 'Tecido sem rasgo', category: 'Safety', isMandatory: true, requiresPhoto: false, failAction: 'OpenDamage' }],
+  });
+  const activity = await apiCreateActivity(lot.api, {
+    name: `Circuito do túnel ${lot.id}`,
+    activityProducts: [{ productId: tunnel, qtyPerChild: 1, isChecklistOnly: true }],
+  });
+  const leader = team[1]!;
+  const parties = [
+    { endedAgo: 14, state: 'encerrada', leader: true, detail: `líder ${leader.name}` },
+    { endedAgo: 40, state: 'encerrada', leader: false, detail: 'líder sem confirmar a escala, já atrasada' },
+    { endedAgo: 14, state: 'cancelada', leader: false, detail: 'a conferência não abre' },
+  ];
+  for (const [i, p] of parties.entries()) {
+    const client = cs[i % cs.length]!;
+    const start = tenantHoursAgo(p.endedAgo + 2);
+    const end = tenantHoursAgo(p.endedAgo);
+    // Festa que viraria o dia termina às 23:59: o fim continua dentro das 48 h.
+    const endTime = end.date === start.date ? end.time : '23:59';
+    const venue = `Salão Volta ${i + 1} ${lot.id}`;
+    const { eventId } = await setupAcceptedEvent(lot.api, {
+      clientId: client.id,
+      activityIds: [activity.id],
+      budget: { eventDate: start.date, startTime: start.time, endTime, childrenCount: 12, eventLocation: venue },
+    });
+    await assertOk(
+      await lot.api.post(`/api/events/${eventId}/material-checklist/items`, {
+        data: { activityId: activity.id, title: tunnelName, quantity: 2, unit: 'un', productId: tunnel },
+      }),
+      'item extra do material',
+    );
+    // Iniciar a festa exige líder; o que não confirma não recebe o aviso.
+    if (p.state === 'encerrada') {
+      await apiAssignCollaborator(lot.api, eventId, leader.collaboratorId, {
+        isLeader: true,
+        overrideReason: 'Massa da conferência pelo horário',
+      });
+      if (p.leader) await apiConfirmCollaborator(lot.api, eventId, leader.collaboratorId);
+    }
+    if (p.state === 'cancelada') {
+      await apiCancelEvent(lot.api, eventId, 'Massa da conferência pelo horário');
+    } else {
+      await apiStartEvent(lot.api, eventId);
+      await apiCompleteEvent(lot.api, eventId);
+    }
+    lot.note(
+      `Festa ${i + 1} (${p.state})`,
+      `${venue} · cliente ${client.name} · ${brDate(start.date)}, das ${start.time} às ${endTime} · ${p.detail}`,
+    );
+  }
+}
+
+/**
+ * FC-46 (Etapa 392) — cadastros sem checklist para a IA montar o rascunho. A função
+ * nasce desligada na Central de IA, e a foto exige o complemento multimodal: os
+ * dois são ligados aqui. As exceções de plano usam um lote do 2.4, que não liga
+ * add-on nenhum.
+ */
+async function noteToyChecklistAi(lot: Lot): Promise<void> {
+  await feature(lot, 'feature_equipment_rental');
+  await feature(lot, 'feature_ai');
+  await feature(lot, 'feature_ai_multimodal');
+  await lot.once('aiToyChecklistCard', () => apiSetAiFeature(lot.api, 'ai_toy_checklist', true));
+  lot.note(
+    'Montar o checklist do brinquedo com IA',
+    'função ligada na Central de IA · complemento de IA multimodal ligado, para a foto',
+  );
+  for (const [i, label] of ['Pula-pula', 'Castelo inflável', 'Tobogã inflável'].entries()) {
+    const type = await apiCreateEquipmentType(lot.api, { name: `${label} ${lot.id}` });
+    lot.note(`Tipo de brinquedo ${i + 1}`, `${type.name} · sem passos no checklist e sem requisitos operacionais`);
+  }
+  for (const [i, label] of ['Túnel de tecido', 'Fantasia de pirata'].entries()) {
+    const name = `${label} ${lot.id}`;
+    await apiCreateProduct(lot.api, { name, unitCost: 80, isReusable: true, lifeExpectancyEvents: 20 });
+    lot.note(`Produto reutilizável ${i + 1}`, `${name} · sem passos na "Preparação"`);
+  }
 }
 
 export const fullFlowSeeds: FlowSeed[] = [
@@ -564,6 +947,38 @@ export const fullFlowSeeds: FlowSeed[] = [
       await noteSent(lot);
       await noteLeads(lot, 40);
       await noteDateReviewEvents(lot);
+      await noteRoleUsers(lot);
+    },
+  },
+  {
+    flow: 'FC-43',
+    summary: 'Locação de equipamentos ligada, uma cadeirinha infantil e um pula-pula com passos "Ao guardar, na volta" (o pula-pula com 8 estacas contadas na volta e um passo que exige foto), uma caixa de som sem nada a conferir e, três vezes: uma locação em uso com 20 cadeirinhas e um pula-pula, a próxima locação reservada 3 dias depois com a primeira cadeirinha e o mesmo pula-pula, e uma locação em uso só com a caixa de som; 3 cadeirinhas e um pula-pula livres para a troca; e um login de cada perfil interno (Administrador, Gestor, Financeiro).',
+    run: async (lot) => {
+      await noteReturnCheckRentals(lot);
+      await noteRoleUsers(lot);
+    },
+  },
+  {
+    flow: 'FC-44',
+    summary: 'Estoque avançado ligado, três produtos reutilizáveis com passos "Ao guardar, na volta" (fantasia de pirata, 12 un por festa; túnel de tecido, sem quantidade na lista; tapete de EVA, 6 m por festa, sem lançamento no estoque) e uma bola sem passo de volta; quatro festas de hoje com os três produtos: a Festa 1 em andamento e as Festas 2 e 3 encerradas, cada uma com um líder confirmado que tem login do Portal, e a Festa 4 agendada; uma festa de hoje só com a bola; uma festa daqui a 5 dias; a conferência da volta do material aberta sozinha só 12 horas depois do fim da festa; e um login de cada perfil interno (Administrador, Gestor, Financeiro).',
+    run: async (lot) => {
+      await noteReturnCheckParties(lot);
+      await noteRoleUsers(lot);
+    },
+  },
+  {
+    flow: 'FC-45',
+    summary: 'Locação de equipamentos ligada; quatro locações em uso, com uma cadeirinha cada: a 1 com a retirada há 2 horas e motorista com login do Portal, a 2 com a retirada há 40 horas e sem equipe, a 3 com a retirada amanhã e a 4 com a retirada há 4 dias; três festas com um túnel que se confere na volta: a 1 encerrada há 14 horas, com líder que tem login do Portal, a 2 encerrada há 40 horas, com líder que não confirmou a escala, e a 3 do horário da 1, cancelada; e um login de cada perfil interno (Administrador, Gestor, Financeiro).',
+    run: async (lot) => {
+      await noteScheduledReturnChecks(lot);
+      await noteRoleUsers(lot);
+    },
+  },
+  {
+    flow: 'FC-46',
+    summary: 'Locação de equipamentos, o add-on de IA e o complemento de IA multimodal ligados, e a função "Montar o checklist do brinquedo com IA" ligada na Central de IA; 3 tipos de brinquedo infláveis (pula-pula, castelo e tobogã) sem passos no checklist e sem requisitos operacionais; 2 produtos reutilizáveis (túnel de tecido e fantasia de pirata) sem passos na "Preparação"; e um login de cada perfil interno (Administrador, Gestor, Financeiro).',
+    run: async (lot) => {
+      await noteToyChecklistAi(lot);
       await noteRoleUsers(lot);
     },
   },

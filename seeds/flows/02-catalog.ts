@@ -188,10 +188,11 @@ export const catalogSeeds: FlowSeed[] = [
   },
   {
     flow: '2.4',
-    summary: '3 produtos (materiais) cadastrados e as 3 atividades do cadastro, para vincular material à atividade.',
+    summary: '3 produtos (materiais) cadastrados, as 3 atividades do cadastro, para vincular material à atividade, e um usuário de cada perfil (Administrador, Gestor, Financeiro).',
     run: async (lot) => {
       await noteProducts(lot);
       await noteActivities(lot);
+      await noteRoleUsers(lot);
     },
   },
   {

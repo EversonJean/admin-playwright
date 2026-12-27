@@ -4,10 +4,12 @@ import {
   apiConfirmCollaborator,
   apiStartEvent,
 } from '../../helpers/api-event-flow';
-import { execSql } from '../../helpers/db-helper';
+import { apiCreateActivity, apiCreateCollaborator, apiSetSettingParameter } from '../../helpers/api-entities';
+import { execSql, seedCollaboratorPortalUserDirect } from '../../helpers/db-helper';
 import { apiEnableCollaboratorAssistant } from '../../helpers/event-history';
 import { apiReviewEventInfo } from '../../helpers/event-info-review';
 import { apiPatchFormData, apiTriggerDailyJob, tenantDayPlus } from '../../helpers/rain-plan';
+import { apiCreateEquipmentUnitBatch, apiCreateRental, putRentalLogistics } from '../../helpers/rental-preparation';
 import { assertOk, readJson } from '../../helpers/response';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
 import { receiveInbound, toE164Br } from '../../helpers/whatsapp-flow';
@@ -17,8 +19,10 @@ import {
   checklistEvents,
   clients,
   collaborators,
+  feature,
   noteEvents,
   rainParties,
+  RECORDS_PER_FLOW,
   SeededEvent,
   staffEvents,
   superAdminLogin,
@@ -28,7 +32,8 @@ import { CHECKOUT_MANDATORY_ITEM, PORTAL_CHECKOUT_RULE_TITLE, todayCheckoutParti
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
 import { noteCollaborators, notePortalUsers, noteRoleUsers, noteSkills } from '../lib/notes';
-import { brDate, dayPlus, VENUES } from '../lib/random';
+import { brDate, dayPlus, randomPeople, VENUES } from '../lib/random';
+import { createReturnCheckProduct, createReturnCheckType, takeRentalToUse } from '../lib/return-check';
 import { games, noteGames, repertoireSlot } from './02-catalog';
 import { createClientRequest, portalSession, repertoireParties } from './06-events';
 import { dayOfWeekName } from './09-contracts';
@@ -384,6 +389,156 @@ async function eveReminderParties(lot: Lot): Promise<void> {
   );
 }
 
+/**
+ * Etapa 391 (13.15): a conferência da volta feita pela equipe, com colaboradores
+ * próprios do fluxo, para a escala não cruzar com a de outro do mesmo lote.
+ *
+ * [NOTA] A conferência abre sozinha depois do horário, e o roteiro começa em
+ * "Iniciar conferência": por isso a retirada é às 23:00 de hoje e o atraso da
+ * festa vai a 720 min, o mesmo valor do FC-44 (a primeira só abriria às 00:00).
+ */
+async function noteReturnChecksOnPortal(lot: Lot): Promise<void> {
+  await feature(lot, 'feature_equipment_rental');
+  await feature(lot, 'feature_stock');
+  await apiSetSettingParameter(lot.api, 'EVENT_RETURN_CHECK_LAG_MINUTES', 720);
+  const cs = await clients(lot);
+  const today = tenantDayPlus(0);
+
+  const roles = [
+    'motorista da retirada e líder das festas',
+    'ajudante da retirada e colega confirmado nas festas',
+    'fora da retirada e sem responder a escala das festas',
+  ];
+  const team: Array<{ id: string; name: string }> = [];
+  for (const [i, person] of randomPeople(lot.rng, lot.id, roles.length, 'volta').entries()) {
+    const { id } = await apiCreateCollaborator(lot.api, { name: person.name, email: person.email, phone: person.phone });
+    const user = seedCollaboratorPortalUserDirect({
+      tenantId: lot.company.tenantId,
+      collaboratorId: id,
+      emailPrefix: `portal.${lot.id}`,
+    });
+    lot.addLogin({
+      role: `Portal do colaborador: ${person.name} (Colaborador ${i + 1} da volta: ${roles[i]})`,
+      url: `${lot.frontUrl}/auth/login`,
+      email: user.email,
+      password: user.password,
+      note: 'cai direto no Portal',
+    });
+    lot.note(`Colaborador ${i + 1} da volta`, `${person.name} · ${roles[i]}`);
+    team.push({ id, name: person.name });
+  }
+  const [leader, helper, invited] = [team[0]!, team[1]!, team[2]!];
+
+  const chairName = `Cadeirinha do Portal ${lot.id}`;
+  const bouncerName = `Pula-pula do Portal ${lot.id}`;
+  const chairType = await createReturnCheckType(lot, {
+    name: chairName,
+    code: 'CPO',
+    category: 'Furniture',
+    steps: [
+      { title: 'Assento e encosto sem rachadura', category: 'Safety', isMandatory: true, requiresPhoto: false, failAction: 'OpenDamage' },
+      { title: 'Limpa antes de empilhar', category: 'Cleaning', isMandatory: false, requiresPhoto: false, failAction: 'RequireCleaning' },
+    ],
+  });
+  const bouncerType = await createReturnCheckType(lot, {
+    name: bouncerName,
+    code: 'PPO',
+    category: 'Inflatable',
+    stakes: 8,
+    steps: [
+      { title: 'Lona seca antes de dobrar', category: 'Cleaning', isMandatory: true, requiresPhoto: false, failAction: 'RequireCleaning' },
+      { title: 'Fotografar a lona aberta', category: 'Safety', isMandatory: true, requiresPhoto: true, failAction: 'OpenDamage' },
+    ],
+  });
+  const perRental = 4;
+  const chairs = await apiCreateEquipmentUnitBatch(lot.api, {
+    equipmentTypeId: chairType,
+    quantity: perRental * RECORDS_PER_FLOW,
+    assetCodePrefix: 'CPO-',
+  });
+  const bouncers = await apiCreateEquipmentUnitBatch(lot.api, {
+    equipmentTypeId: bouncerType,
+    quantity: RECORDS_PER_FLOW,
+    assetCodePrefix: 'PPO-',
+  });
+  for (let i = 0; i < RECORDS_PER_FLOW; i++) {
+    const client = cs[i]!;
+    const mine = chairs.slice(i * perRental, (i + 1) * perRental);
+    const bouncer = bouncers[i]!;
+    const rental = await apiCreateRental(lot.api, {
+      clientId: client.id,
+      deliveryDate: tenantDayPlus(-1),
+      unitIds: [...mine.map((u) => u.id), bouncer.id],
+      pickupDate: today,
+      pickupTime: '23:00:00',
+    });
+    await assertOk(
+      await putRentalLogistics(lot.api, rental.id, [
+        {
+          kind: 'Pickup',
+          crew: [{ collaboratorId: leader.id, isDriver: true }, { collaboratorId: helper.id }],
+        },
+      ]),
+      'equipe da retirada',
+    );
+    await takeRentalToUse(lot, rental.id);
+    lot.note(
+      `Locação ${i + 1} (em uso)`,
+      `${rental.rentalNumber} · 4 cadeirinhas (${mine[0]!.assetCode} a ${mine[perRental - 1]!.assetCode}) e o pula-pula ${bouncer.assetCode} · cliente ${client.name} · retirada hoje às 23:00 · conferência por iniciar`,
+    );
+  }
+
+  const costumeName = `Fantasia do Portal ${lot.id}`;
+  const tunnelName = `Túnel do Portal ${lot.id}`;
+  const costume = await createReturnCheckProduct(lot, {
+    name: costumeName,
+    unit: 'un',
+    unitCost: 25,
+    stock: 40,
+    steps: [{ title: 'Costura e botões inteiros', category: 'Safety', isMandatory: true, requiresPhoto: false, failAction: 'OpenDamage' }],
+  });
+  const tunnel = await createReturnCheckProduct(lot, {
+    name: tunnelName,
+    unit: 'un',
+    unitCost: 80,
+    stock: 10,
+    steps: [{ title: 'Tecido sem rasgo', category: 'Safety', isMandatory: true, requiresPhoto: false, failAction: 'OpenDamage' }],
+  });
+  const activity = await apiCreateActivity(lot.api, {
+    name: `Teatro do Portal ${lot.id}`,
+    activityProducts: [costume, tunnel].map((productId) => ({ productId, qtyPerChild: 1, isChecklistOnly: true })),
+  });
+  // Três horas entre uma e outra: o líder é o mesmo, e a escala mede o deslocamento.
+  for (const [i, hour] of [10, 15, 20].entries()) {
+    const client = cs[i]!;
+    const venue = `Salão do Portal ${i + 1} ${lot.id}`;
+    const { eventId } = await setupAcceptedEvent(lot.api, {
+      clientId: client.id,
+      activityIds: [activity.id],
+      budget: { eventDate: today, startTime: `${hour}:00`, endTime: `${hour + 2}:00`, childrenCount: 12, eventLocation: venue },
+    });
+    await assertOk(
+      await lot.api.post(`/api/events/${eventId}/material-checklist/items`, {
+        data: { activityId: activity.id, title: costumeName, quantity: 12, unit: 'un', productId: costume },
+      }),
+      'item extra do material',
+    );
+    for (const member of [leader, helper, invited]) {
+      await apiAssignCollaborator(lot.api, eventId, member.id, {
+        isLeader: member === leader,
+        overrideReason: 'Massa da conferência da volta no Portal',
+      });
+      if (member !== invited) await apiConfirmCollaborator(lot.api, eventId, member.id);
+    }
+    await apiStartEvent(lot.api, eventId);
+    if (i > 0) await apiCompleteEvent(lot.api, eventId);
+    lot.note(
+      `Festa ${i + 1} (hoje, ${i > 0 ? 'encerrada' : 'em andamento'})`,
+      `${venue} · cliente ${client.name} · ${hour}:00 às ${hour + 2}:00 · leva 12 ${costumeName} e ${tunnelName} (sem quantidade) · conferência por iniciar`,
+    );
+  }
+}
+
 export const portalSeeds: FlowSeed[] = [
   {
     flow: '13',
@@ -469,6 +624,11 @@ export const portalSeeds: FlowSeed[] = [
       await noteCollaborators(lot);
       superAdminLogin(lot);
     },
+  },
+  {
+    flow: '13.15',
+    summary: 'Locação de equipamentos e estoque ligados; três locações em uso, entregues ontem e com a retirada hoje às 23:00, cada uma com 4 cadeirinhas e um pula-pula (8 estacas contadas e um passo com foto), com o Colaborador 1 de motorista e o 2 de ajudante na retirada; três festas de hoje com uma fantasia (12 un) e um túnel (sem quantidade) que se conferem na volta, a 1 em andamento e as 2 e 3 encerradas, todas com o Colaborador 1 de líder, o 2 confirmado e o 3 sem responder a escala; e o acesso ao Portal dos três. Nenhuma conferência iniciada.',
+    run: noteReturnChecksOnPortal,
   },
 ];
 
