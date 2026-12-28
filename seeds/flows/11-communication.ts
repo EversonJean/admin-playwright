@@ -29,7 +29,7 @@ import { apiTriggerDailyJob, tenantDayPlus } from '../../helpers/rain-plan';
 import { setupReservedRental } from '../../helpers/rental-preparation';
 import { assertOk, readJson, unwrapList } from '../../helpers/response';
 import { portalDeclineEvent, setupAcceptedEvent } from '../../helpers/setup-flows';
-import { apiConversationIdByPhone, apiSendTemplate, digitsOf, fakeMessagesTo, receiveInbound, toE164Br } from '../../helpers/whatsapp-flow';
+import { apiConversationIdByPhone, apiSendTemplate, digitsOf, enableWhatsAppFeaturesDirect, fakeMessagesTo, receiveInbound, toE164Br } from '../../helpers/whatsapp-flow';
 import {
   acceptedEvents,
   activities,
@@ -55,6 +55,7 @@ import { brDate, dayPlus, randomCpf, randomMobile, randomPeople, VENUES } from '
 import { games } from './02-catalog';
 import { inOwnCompany, ownerLogin } from './06-events';
 import { blockParty, portalAdd, portalDefine, portalPeople } from './13-portal';
+import { WaCompany, waCompany, waLine } from './17-security';
 
 /**
  * 11.3 CF-06 — os dois avisos do repertório ao gestor, numa empresa própria (o
@@ -70,6 +71,24 @@ async function repertoireNoticesCompany(own: Lot): Promise<string> {
   await portalDefine(team[0]!, defined.id);
   await apiTriggerDailyJob(own.api);
   return `"Repertório atrasado": festa de ${brDate(late.date)} sem definição, prazo vencido · "Repertório para avaliar": festa de ${brDate(defined.date)}, definida pelo líder no Portal · os dois no sino do Dono`;
+}
+
+/**
+ * Etapa 569 (11.9) — empresa própria com Leads e o WhatsApp conectado, a chave
+ * "Criar lead automaticamente pelo WhatsApp" no estado pedido e, DEPOIS dela,
+ * uma mensagem de um número novo; devolve a frase da nota. Quem chama descarta a API.
+ */
+async function autoLeadCompany(lot: Lot, tag: string, autoCreateLeadFromWhatsapp: boolean): Promise<{ wa: WaCompany; message: string }> {
+  const wa = await waCompany(lot, tag);
+  enableFeatureFlagDirect(wa.account.tenantId, 'feature_leads');
+  // O PUT leva a configuração inteira: relê e troca só a chave do lead.
+  const current = await wa.api.get('/api/conversations/channel-config');
+  await assertOk(current, 'GET /api/conversations/channel-config (massa 11.9)');
+  await assertOk(await wa.api.put('/api/conversations/channel-config', { data: { ...(await readJson<Record<string, unknown>>(current)), autoCreateLeadFromWhatsapp } }), 'PUT /api/conversations/channel-config (massa 11.9)');
+  const phone = toE164Br(randomMobile(lot.rng));
+  await receiveInbound(wa.phoneNumberId, phone, 'Oi! Quanto custa uma festa para 20 crianças?');
+  const id = await apiConversationIdByPhone(wa.api, phone);
+  return { wa, message: `mensagem de um número novo, ${phone}, recebida depois disso: ${lot.frontUrl}/app/conversations/${id}` };
 }
 
 const BUDGET_ACCEPTED_SUMMARY_ENABLED = 'BUDGET_ACCEPTED_SUMMARY_ENABLED';
@@ -536,6 +555,43 @@ export const communicationSeeds: FlowSeed[] = [
       }
       await noteRoleUsers(lot);
       await noteOtherCompany(lot, undefined, { for: ['CE-10'] });
+    },
+  },
+  {
+    flow: '11.9',
+    summary: '2 empresas próprias com o WhatsApp conectado e uma mensagem de um número novo já recebida, uma com "Criar lead automaticamente pelo WhatsApp" desligado (só a conversa, com um Financeiro) e outra com ele ligado (a mensagem virou lead); uma empresa própria com a Inteligência de Conversas no plano, a leitura desligada e um Gestor; uma empresa sem a Inteligência de Conversas e uma com o WhatsApp no plano, sem número conectado.',
+    run: async (lot) => {
+      const off = await autoLeadCompany(lot, 'leadoff119', false);
+      try {
+        noteOwnCompany(lot, 'Empresa do lead automático desligado', off.wa.account, [waLine(off.wa), 'a chave já está desligada', `${off.message}, sem lead`], { for: ['CF-01', 'CF-03'] });
+        const financial = seedUserWithRoleDirect({ tenantId: off.wa.account.tenantId, role: 'Financial', emailPrefix: `financeiro119.${lot.id}` });
+        lot.note(`Financeiro da ${off.wa.account.name}`, `Login: ${financial.email} · Senha: ${financial.password}`, { for: ['CE-03'] });
+      } finally {
+        await off.wa.api.dispose();
+      }
+      const on = await autoLeadCompany(lot, 'leadon119', true);
+      try {
+        noteOwnCompany(lot, 'Empresa do lead automático ligado', on.wa.account, [waLine(on.wa), 'a chave está ligada', `${on.message}, com o lead dela no quadro`], { for: ['CF-01', 'CF-03'] });
+      } finally {
+        await on.wa.api.dispose();
+      }
+      const reading = await waCompany(lot, 'ia119');
+      await reading.api.dispose();
+      enableFeatureFlagDirect(reading.account.tenantId, 'feature_ai');
+      enableFeatureFlagDirect(reading.account.tenantId, 'feature_ai_conversations');
+      const manager = seedUserWithRoleDirect({ tenantId: reading.account.tenantId, role: 'Manager', emailPrefix: `gestor119.${lot.id}` });
+      noteOwnCompany(
+        lot,
+        'Empresa da IA das conversas',
+        reading.account,
+        ['Inteligência de Conversas no plano, leitura nunca ligada', `Gestor: ${manager.email} · Senha: ${manager.password}`, `${lot.frontUrl}/app/conversation-intelligence/config`],
+        { for: ['CF-02', 'CE-01', 'CE-02', 'CE-05'] },
+      );
+      const [noAi] = await companyAccounts(lot, 'semia119', 1, { confirmed: true, onboarded: true });
+      noteOwnCompany(lot, 'Empresa sem a Inteligência de Conversas', noAi!, ['sem o add-on'], { for: ['CE-04'] });
+      const [noChannel] = await companyAccounts(lot, 'semcanal119', 1, { confirmed: true, onboarded: true });
+      enableWhatsAppFeaturesDirect(noChannel!.tenantId);
+      noteOwnCompany(lot, 'Empresa com o WhatsApp por conectar', noChannel!, ['WhatsApp no plano, nenhum número conectado'], { for: ['CE-06'] });
     },
   },
 ];

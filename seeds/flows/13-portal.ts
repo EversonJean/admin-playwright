@@ -8,7 +8,14 @@ import {
   apiSetSettingParameter,
 } from '../../helpers/api-entities';
 import { apiAssignCollaborator, apiCompleteEvent, apiConfirmCollaborator } from '../../helpers/api-event-flow';
-import { disableFeatureFlagDirect, execSql, seedCollaboratorPortalUserDirect } from '../../helpers/db-helper';
+import {
+  disableFeatureFlagDirect,
+  execSql,
+  expireCollaboratorWhatsappLinkCodesDirect,
+  seedCollaboratorPortalUserDirect,
+  seedConnectedWhatsappTenantDirect,
+  seedUserWithRoleDirect,
+} from '../../helpers/db-helper';
 import { createStockCorrection, MyStockCount, requestStockCount, StockCount, StockCountLineReason } from '../../helpers/home-stock';
 import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { apiCreateRainActivity, apiPutRainPlan, apiTriggerDailyJob, setupRainParty, tenantDayPlus } from '../../helpers/rain-plan';
@@ -23,6 +30,7 @@ import {
 } from '../../helpers/repertoire';
 import { assertOk, readJson } from '../../helpers/response';
 import { portalDeclineEvent, setupAcceptedEvent } from '../../helpers/setup-flows';
+import { enableWhatsAppFeaturesDirect, toE164Br } from '../../helpers/whatsapp-flow';
 import {
   acceptedEventsAt,
   checklistEvents,
@@ -47,6 +55,7 @@ import { brDate, dayPlus, Person, randomPeople, VENUES } from '../lib/random';
 import { games, repertoireSlot } from './02-catalog';
 import { categoryWithRepertoireTemplate, confirmTeam, inOwnCompany, ownerLogin, portalAddGame, portalLine } from './06-events';
 import { dayOfWeekName } from './09-contracts';
+import { say } from './17-security';
 
 /**
  * Etapa 566 — a massa do Portal com um registro por cenário: colaboradores
@@ -611,6 +620,46 @@ async function bankLearning(own: Lot): Promise<Rec> {
 
 // ───────────── as entradas ─────────────
 
+// ───────────────────────────── 13.15 — assistente do colaborador ─────────────────────────────
+
+const ASSISTANT_URL = '/api/collaborator-assistant';
+
+/** WhatsApp da empresa própria conectado num número só dela, com o assistente ligado; devolve o número. */
+async function assistantOn(own: Lot, requirePhoneVerification: boolean): Promise<string> {
+  enableWhatsAppFeaturesDirect(own.company.tenantId);
+  const { phoneNumberId } = seedConnectedWhatsappTenantDirect(own.company.tenantId, [], { businessAccountId: `waba_${own.id.toLowerCase()}` });
+  await assertOk(
+    await own.api.put(`${ASSISTANT_URL}/whatsapp-config`, { data: { enabled: true, requirePhoneVerification, whatsappCommissionsEnabled: true, whatsappLeaderPhoneEnabled: true } }),
+    'ligar o assistente do colaborador (massa 13.15)',
+  );
+  return phoneNumberId;
+}
+
+/** "Novo comando" pela API: a palavra e a resposta fixa. */
+async function assistantCommand(own: Lot, keyword: string, staticResponse: string): Promise<void> {
+  await assertOk(
+    await own.api.post(`${ASSISTANT_URL}/commands`, { data: { keyword, staticResponse, extraAliases: null, enabled: true, helpText: null, sortOrder: null } }),
+    `criar o comando "${keyword}" (massa 13.15)`,
+  );
+}
+
+/** "Gerar código" no Portal do colaborador. */
+async function whatsappLinkCode(p: PortalPerson): Promise<string> {
+  const portal = await extraCompanyApi(p.login);
+  try {
+    const res = await portal.post('/api/portal/whatsapp-link-code');
+    await assertOk(res, 'POST /api/portal/whatsapp-link-code (massa 13.15)');
+    return (await readJson<{ code: string }>(res)).code;
+  } finally {
+    await portal.dispose();
+  }
+}
+
+/** Onde quem testa lê as respostas: a caixa do simulador filtra pelo número da empresa, nunca pelo telefone. */
+function inboxLine(phoneNumberId: string): string {
+  return `respostas na caixa do simulador: http://localhost:1512/_control/inbox?path=${phoneNumberId} (procure o celular no corpo)`;
+}
+
 export const portalSeeds: FlowSeed[] = [
   {
     flow: '13',
@@ -915,6 +964,91 @@ export const portalSeeds: FlowSeed[] = [
       lot.note('Recreador que recusou a escala', portalLine(declined!), { for: ['CE-02'] });
       const outsider = await otherCompanyPortalUser(lot, 'outra139');
       lot.note(`Recreador de outra empresa: ${outsider.companyName}`, access(outsider), { for: ['CE-02'] });
+    },
+  },
+  {
+    flow: '13.15',
+    summary: 'Uma empresa própria com o assistente do WhatsApp desligado, o comando "pix" criado, um Gestor, um Financeiro e um colaborador com acesso ao Portal; uma com o assistente ligado, a exigência de vínculo, o comando "uniforme" e 4 colaboradores com acesso ao Portal (um vinculado e escalado numa festa próxima, que já mandou "agenda" e "uniforme", um que mandou "oi" sem vínculo, um que mandou um código vencido e um que mandou 5 códigos errados e depois o certo); e uma em que a carga desligou o comando "agenda" e um colaborador o mandou.',
+    run: async (lot) => {
+      const off = await inOwnCompany(lot, 'b0', async (own) => {
+        // Os valores que a tela mostra, gravados uma vez: a empresa já tem a configuração dela.
+        const current = await own.api.get(`${ASSISTANT_URL}/config`);
+        await assertOk(current, 'GET /api/collaborator-assistant/config (massa 13.15)');
+        const { allowStartFinishByLeaderOnly, feedbackEditWindowDays, agendaDaysAhead, checkInToleranceHours } = await readJson<Record<string, unknown>>(current);
+        await assertOk(await own.api.put(`${ASSISTANT_URL}/config`, { data: { allowStartFinishByLeaderOnly, feedbackEditWindowDays, agendaDaysAhead, checkInToleranceHours } }), 'PUT /api/collaborator-assistant/config (massa 13.15)');
+        await assistantCommand(own, 'pix', 'Chave Pix da equipe: financeiro@empresa.test');
+        const [person] = await portalPeople(own, 'zapoff1315', 1);
+        const manager = seedUserWithRoleDirect({ tenantId: own.company.tenantId, role: 'Manager', emailPrefix: `gestor1315.${lot.id}` });
+        const financial = seedUserWithRoleDirect({ tenantId: own.company.tenantId, role: 'Financial', emailPrefix: `financeiro1315.${lot.id}` });
+        return { person: person!, manager, financial };
+      });
+      lot.note(
+        `Empresa do assistente desligado: ${off.company.name}`,
+        `${ownerLogin(off.company)} · Gestor: ${off.result.manager.email} · Senha: ${off.result.manager.password} · comando "pix" já criado · sem o add-on do modo IA · ${lot.frontUrl}/app/collaborator-assistant/config`,
+        { for: ['CF-01', 'CF-04', 'CF-05', 'CE-01', 'CE-02', 'CE-03', 'CE-06'] },
+      );
+      lot.note(`Colaborador da ${off.company.name}`, access(off.result.person), { for: ['CF-01'] });
+      lot.note(`Financeiro da ${off.company.name}`, `Login: ${off.result.financial.email} · Senha: ${off.result.financial.password}`, { for: ['CE-07'] });
+
+      // O simulador do WhatsApp não tem tela: o que sai do celular a carga manda, e quem testa lê a resposta.
+      const on = await inOwnCompany(lot, 'b1', async (own) => {
+        const phoneNumberId = await assistantOn(own, true);
+        const uniform = 'Camiseta amarela da empresa, calça preta e tênis.';
+        await assistantCommand(own, 'uniforme', uniform);
+        const [linked, unlinked, expired, guesser] = await portalPeople(own, 'zapon1315', 4);
+        const [party] = await acceptedEventsAt(own, [{ date: tenantDayPlus(3), startTime: '15:00', endTime: '19:00', fixedDate: true }]);
+        await confirmTeam(own, party!.id, [linked!]);
+        const from = (p: PortalPerson, text: string, expected: string) => say(phoneNumberId, toE164Br(p.phone), text, expected);
+        await from(linked!, `vincular ${await whatsappLinkCode(linked!)}`, 'vinculado');
+        await from(linked!, 'agenda', 'Sua agenda');
+        await from(linked!, 'uniforme', uniform);
+        await from(unlinked!, 'oi', 'vincule seu WhatsApp');
+        const expiredCode = await whatsappLinkCode(expired!);
+        expireCollaboratorWhatsappLinkCodesDirect(expired!.id);
+        await from(expired!, `vincular ${expiredCode}`, 'Código inválido');
+        const rightCode = await whatsappLinkCode(guesser!);
+        for (const code of ['ERRAD2', 'ERRAD3', 'ERRAD4', 'ERRAD5', 'ERRAD6', rightCode]) await from(guesser!, `vincular ${code}`, 'Código inválido');
+        return { phoneNumberId, uniform, linked: linked!, unlinked: unlinked!, expired: expired!, guesser: guesser!, party: party! };
+      });
+      const r = on.result;
+      const withPhone = (p: PortalPerson) => `${access(p)} · celular ${toE164Br(p.phone)}`;
+      lot.note(`Empresa do assistente ligado: ${on.company.name}`, `${ownerLogin(on.company)} · exige o vínculo · comando "uniforme": "${r.uniform}" · ${inboxLine(r.phoneNumberId)}`, { for: ['CF-01', 'CF-02', 'CF-03'] });
+      lot.note('Colaborador vinculado', `${withPhone(r.linked)} · mandou o código, "agenda" e "uniforme" · escalado e confirmado na festa de ${brDate(r.party.eventDate)}, 15:00 às 19:00, em ${r.party.venue}`, { for: ['CF-01', 'CF-02', 'CF-03'] });
+      lot.note('Colaborador sem vínculo', `${withPhone(r.unlinked)} · mandou "oi" · ${inboxLine(r.phoneNumberId)}`, { for: ['CE-08'] });
+      lot.note('Colaborador do código vencido', `${withPhone(r.expired)} · mandou um código gerado há mais de 15 minutos · ${inboxLine(r.phoneNumberId)}`, { for: ['CE-04'] });
+      lot.note('Colaborador dos códigos errados', `${withPhone(r.guesser)} · mandou 5 códigos inventados e depois o certo · ${inboxLine(r.phoneNumberId)}`, { for: ['CE-05'] });
+
+      const disabled = await inOwnCompany(lot, 'c3', async (own) => {
+        const phoneNumberId = await assistantOn(own, false);
+        await assertOk(await own.api.put(`${ASSISTANT_URL}/commands/system`, { data: { systemKey: 'Agenda', extraAliases: null, enabled: false, helpText: null, sortOrder: null } }), 'desligar o comando "agenda" (massa 13.15)');
+        const [person] = await portalPeople(own, 'zapcmd1315', 1);
+        await say(phoneNumberId, toE164Br(person!.phone), 'agenda', 'Sou o assistente da');
+        return { phoneNumberId, person: person! };
+      });
+      lot.note(
+        `Empresa do comando desligado: ${disabled.company.name}`,
+        `${ownerLogin(disabled.company)} · assistente ligado, comando "agenda" desligado · ${withPhone(disabled.result.person)}, mandou "agenda" · ${inboxLine(disabled.result.phoneNumberId)}`,
+        { for: ['CF-05'] },
+      );
+    },
+  },
+  {
+    flow: '13.16',
+    summary: '8 colaboradores próprios com acesso ao Portal, um por pedido de exclusão da conta: 7 com senha, um deles confirmado numa festa futura, e um sem senha, que entra só pelo link do e-mail.',
+    run: async (lot) => {
+      const [asks, screen, link, staffed, text, password, cancels, passwordless] = await portalPeople(lot, 'exclui1316', 8);
+      lot.note('Colaborador que pede a exclusão', access(asks!), { for: ['CF-01'] });
+      lot.note('Colaborador que desiste na tela', access(screen!), { for: ['CF-03'] });
+      lot.note('Colaborador que desiste pelo e-mail', access(link!), { for: ['CF-04'] });
+      const [party] = await acceptedEventsAt(lot, [{ date: dayPlus(21) }]);
+      await confirmTeam(lot, party!.id, [staffed!]);
+      lot.note('Colaborador com festa futura', `${access(staffed!)} · confirmado na festa de ${brDate(party!.eventDate)} em ${party!.venue}: ${lot.frontUrl}/app/events/${party!.id}`, { for: ['CF-05'] });
+      lot.note('Colaborador do texto errado', access(text!), { for: ['CE-01'] });
+      lot.note('Colaborador da senha errada', access(password!), { for: ['CE-02'] });
+      lot.note('Colaborador que cancela a confirmação', access(cancels!), { for: ['CE-03', 'CE-05'] });
+      // Nenhum endpoint cria o acesso ao Portal sem senha: a marca sai direto no banco.
+      execSql(`UPDATE "Users" SET "HasPasswordCredential" = false WHERE "Email" = '${passwordless!.login.email.replace(/'/g, "''")}';`);
+      lot.note('Colaborador sem senha', `${passwordless!.name} · E-mail: ${passwordless!.login.email} · entra pelo link do e-mail`, { for: ['CE-04'] });
     },
   },
 ];

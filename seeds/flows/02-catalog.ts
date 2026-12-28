@@ -1,7 +1,36 @@
-import { apiCreateActivity, apiCreateClient, apiCreateCollaboratorLevel, apiCreateEventCategory, apiCreatePackage, apiCreateProduct, apiSetAiFeature } from '../../helpers/api-entities';
-import { apiCreateBudget, apiSendBudget } from '../../helpers/api-event-flow';
-import { disableFeatureFlagDirect } from '../../helpers/db-helper';
+import { APIRequestContext } from '@playwright/test';
+import { createApiContext, createBearerMultipartContext, loginViaApi } from '../../helpers/api-client';
+import {
+  apiApplyPurchaseEntry,
+  apiCreateActivity,
+  apiCreateAdditionalCost,
+  apiCreateClient,
+  apiCreateCollaboratorLevel,
+  apiCreateDisplacementRule,
+  apiCreateEventCategory,
+  apiCreatePackage,
+  apiCreateProduct,
+  apiCreatePurchaseEntry,
+  apiCreateStockLocation,
+  apiCreateStockReservation,
+  apiPrimaryStockLocationId,
+  apiSetAiFeature,
+} from '../../helpers/api-entities';
+import { apiCreateBudget, apiIssueEventFormLink, apiSendBudget, createPublicApiContext } from '../../helpers/api-event-flow';
+import { pngBytes } from '../../helpers/binary-files';
+import {
+  disableFeatureFlagDirect,
+  enableFeatureFlagDirect,
+  seedAiUsageDirect,
+  seedCommunityActivityDirect,
+  seedUserWithRoleDirect,
+  setClientProspectDirect,
+  setNumberEntitlementDirect,
+} from '../../helpers/db-helper';
+import { fakeOpenAi } from '../../helpers/fake-providers';
 import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
+import { tenantDayPlus } from '../../helpers/rain-plan';
+import { apiStockIn } from '../../helpers/repertoire';
 import { assertOk, readJson } from '../../helpers/response';
 import { apiCreateActiveContractTemplate, setupAcceptedEvent } from '../../helpers/setup-flows';
 import {
@@ -13,19 +42,26 @@ import {
   eventCategories,
   extraCompanyApi,
   feature,
+  inOtherCompany,
   Named,
   noteBudgets,
   noteEvents,
+  noteOwnCompany,
   ownClient,
+  ownCompany,
   packages,
   partners,
   personSheet,
   products,
+  roleUsers,
+  SeededAccount,
   SeededBudget,
+  SeededEvent,
   SentBudget,
+  superAdminLogin,
 } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { Lot, noter, NotesFor } from '../lib/lot';
+import { frontLink, Lot, lotFile, noter, NotesFor, openLot } from '../lib/lot';
 import {
   noteAccounts,
   noteActivities,
@@ -39,7 +75,7 @@ import {
   noteProducts,
   noteRoleUsers,
 } from '../lib/notes';
-import { ACTIVITY_NAMES, dayPlus, Person, randomAddress, randomCnpj, randomMobile, randomPeople, VENUES } from '../lib/random';
+import { ACTIVITY_NAMES, brDate, dayPlus, Person, randomAddress, randomCnpj, randomMobile, randomPeople, VENUES } from '../lib/random';
 
 /**
  * Etapa 299 (fluxo 2.9) — brincadeiras do banco, na forma do `SaveGameDto`.
@@ -252,6 +288,139 @@ async function draftWith(lot: Lot, clientId: string, item: { packageId?: string;
   return created.id;
 }
 
+// ───────────── Etapa 568 — 2.20 a 2.25 (custos adicionais, biblioteca, estoque, reservas, compras, aniversariantes) ─────────────
+
+/** Abre a empresa própria do cenário, roda a montagem com a API do dono e fecha a API. */
+async function withOwnCompany(lot: Lot, tag: string, build: (account: SeededAccount, api: APIRequestContext) => Promise<void>): Promise<void> {
+  const { account, api } = await ownCompany(lot, tag);
+  try {
+    await build(account, api);
+  } finally {
+    await api.dispose();
+  }
+}
+
+/** Produto próprio do cenário, com `quantity` no Local Principal (0 = nunca comprado) ou no local dado. */
+async function stockProduct(lot: Lot, name: string, quantity: number, api: APIRequestContext = lot.api, locationId: string | null = null): Promise<Named> {
+  const product = await apiCreateProduct(api, { name: `${name} ${lot.id}`, unitCost: 2 });
+  if (quantity > 0) await apiStockIn(api, product.id, quantity, locationId);
+  return { id: product.id, name: product.name };
+}
+
+const purchaseUrl = (lot: Lot, id: string) => `${lot.frontUrl}/app/stock/purchase-entries/${id}`;
+
+/**
+ * Foto de nota com bytes próprios do lote: o simulador da IA é um só para todas
+ * as cargas e reconhece a foto pelo conteúdo. O texto depois do fim do PNG é
+ * ignorado por quem abre a imagem e chega inteiro ao provedor.
+ */
+function invoicePhoto(lot: Lot, tag: string): Buffer {
+  return Buffer.concat([pngBytes({ width: 64, height: 64 }), Buffer.from(`nota ${tag} do lote ${lot.id}`, 'ascii')]);
+}
+
+/** Arma o que a IA "lê" na foto: o pedido leva o arquivo inteiro em base64, e é ele que casa no simulador. */
+function armInvoiceReading(photo: Buffer, invoice: Record<string, unknown>): Promise<void> {
+  return fakeOpenAi.scriptNext(photo.toString('base64'), JSON.stringify(invoice), 3);
+}
+
+/** Envia a foto como o "Ler da nota" e espera o rascunho (a fila passa a cada 15 s). Devolve o id dele. */
+async function readInvoice(account: SeededAccount, api: APIRequestContext, photo: Buffer): Promise<string> {
+  const anon = await createApiContext();
+  const { accessToken } = await loginViaApi(anon, account.email, account.password).finally(() => anon.dispose());
+  const upload = await createBearerMultipartContext(accessToken);
+  let jobId = '';
+  try {
+    const res = await upload.post('/api/stock/purchase-entries/from-invoice', { multipart: { files: { name: 'nota.png', mimeType: 'image/png', buffer: photo } } });
+    await assertOk(res, 'POST /api/stock/purchase-entries/from-invoice (massa 2.24)');
+    ({ jobId } = await readJson<{ jobId: string }>(res));
+  } finally {
+    await upload.dispose();
+  }
+  for (let i = 0; i < 60; i++) {
+    const res = await api.get(`/api/media-jobs/${jobId}`);
+    await assertOk(res, 'GET /api/media-jobs/{id} (massa 2.24)');
+    const job = await readJson<{ status: string; resultEntityId: string | null; failureMessage: string | null }>(res);
+    if (job.status === 'Completed') return job.resultEntityId!;
+    if (job.status === 'Failed' || job.status === 'Expired') throw new Error(`massa 2.24: a leitura da nota falhou (${job.failureMessage})`);
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw new Error('massa 2.24: a leitura da nota não terminou em 120 s');
+}
+
+/**
+ * Liga a leitura da nota na empresa recém-criada. O add-on vai por SQL antes de
+ * qualquer leitura do plano (o back o guarda por 60 s). `imagesLimit`: a
+ * franquia de imagens do mês, já toda usada.
+ */
+async function enableInvoiceReading(account: SeededAccount, api: APIRequestContext, imagesLimit?: number): Promise<void> {
+  enableFeatureFlagDirect(account.tenantId, 'feature_ai_multimodal');
+  if (imagesLimit !== undefined) {
+    setNumberEntitlementDirect(account.tenantId, 'max_ai_images_per_month', imagesLimit);
+    seedAiUsageDirect({ tenantId: account.tenantId, action: 'AnalyzeImage', tokens: 0, createdAt: new Date(), mediaUnits: imagesLimit });
+  }
+  await apiSetAiFeature(api, 'ai_purchase_invoice', true);
+}
+
+const MONTHS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/** 2.7 e 2.26 — uma empresa própria (outro lote, pelo `openLot`; `tag`: dois dígitos hex): os campos do formulário valem para a empresa inteira. */
+async function inFormCompany(lot: Lot, tag: string, build: (own: Lot, login: string) => Promise<void>): Promise<void> {
+  const own = await openLot(`${lot.id}${tag}`);
+  try {
+    await build(own, `Login do dono: ${own.company.email} · Senha: ${own.company.password}`);
+    for (const login of own.logins) lot.addLogin({ ...login, role: `${login.role} (empresa ${own.company.name})` });
+  } finally {
+    await own.dispose();
+  }
+}
+
+interface FormFieldSpec {
+  key: string;
+  label: string;
+  fieldType: 'Text' | 'Textarea' | 'Number' | 'YesNo' | 'Date' | 'Select' | 'MultiSelect';
+  isRequired?: boolean;
+  placeholder?: string;
+  options?: string[];
+}
+
+const FORM_FIELD_LABEL: Record<FormFieldSpec['fieldType'], string> = {
+  Text: 'texto',
+  Textarea: 'texto longo',
+  Number: 'número',
+  YesNo: 'sim ou não',
+  Date: 'data',
+  Select: 'seleção única',
+  MultiSelect: 'seleção múltipla',
+};
+
+/** 2.7 e 2.26 — cria os campos na ordem dada e devolve a anotação deles. */
+async function createFormFields(lot: Lot, specs: FormFieldSpec[]): Promise<string> {
+  for (const [i, { options, ...field }] of specs.entries()) {
+    const res = await lot.api.post('/api/event-form-fields', {
+      data: { isRequired: false, placeholder: null, ...field, eventCategoryId: null, displayOrder: i + 1, optionsJson: options ? JSON.stringify(options) : null },
+    });
+    await assertOk(res, 'criar campo do formulário');
+  }
+  const lines = specs.map((f) => `"${f.label}" (chave ${f.key}, ${FORM_FIELD_LABEL[f.fieldType]}${f.isRequired ? ', obrigatório' : ''}${f.options ? `: ${f.options.join(', ')}` : ''})`);
+  return `campos: ${lines.join('; ')}`;
+}
+
+/** 2.26 — a festa com o link do formulário do cliente; com `answers`, já confirmado com elas. */
+async function formPartyLine(lot: Lot, event: SeededEvent, answers?: Record<string, unknown>): Promise<string> {
+  const { url, token } = await apiIssueEventFormLink(lot.api, event.id);
+  if (answers) {
+    const publicApi = await createPublicApiContext();
+    try {
+      const res = await publicApi.put(`/api/public/events/${token}/form`, { data: { isConfirmed: true, extraFieldsJson: JSON.stringify(answers) } });
+      await assertOk(res, 'responder o formulário do cliente (massa 2.26)');
+    } finally {
+      await publicApi.dispose();
+    }
+  }
+  return `cliente ${event.clientName} · ${lot.frontUrl}/app/events/${event.id} · link do formulário: ${frontLink(lot, url)}${answers ? ' (já respondido e confirmado)' : ''}`;
+}
+
 export const catalogSeeds: FlowSeed[] = [
   {
     flow: '2.1',
@@ -395,28 +564,21 @@ export const catalogSeeds: FlowSeed[] = [
   },
   {
     flow: '2.7',
-    summary: '3 tipos de evento cadastrados, 3 festas aceitas, 3 campos do formulário na empresa do lote (um de texto obrigatório, um de sim ou não e um com a chave `tema_da_festa`), uma outra empresa sem nenhum campo, o usuário Gestor do lote e uma outra empresa com dados.',
+    summary: '2 empresas próprias, uma com 4 campos do formulário e os usuários Gestor e Financeiro e outra sem nenhum campo, e a outra empresa da massa.',
     run: async (lot) => {
-      noteNamed(lot, 'Tipo de evento', await eventCategories(lot), () => 'grupo Festa');
-      noteEvents(lot, 'aceita', await acceptedEvents(lot));
-      const fields = await lot.once('formFields', async () => {
-        const out: Array<{ key: string; label: string; kind: string }> = [];
-        const specs = [
-          { key: `observacoes_${lot.id}`, label: 'Observações para a equipe', fieldType: 'Text', isRequired: true, kind: 'texto, obrigatório' },
-          { key: `tem_bolo_${lot.id}`, label: 'Vai ter bolo?', fieldType: 'YesNo', isRequired: false, kind: 'sim ou não' },
-          { key: 'tema_da_festa', label: 'Tema da festa', fieldType: 'Text', isRequired: false, kind: 'texto' },
-        ];
-        for (let i = 0; i < specs.length; i++) {
-          const { kind, ...data } = specs[i]!;
-          const res = await lot.api.post('/api/event-form-fields', { data: { ...data, eventCategoryId: null, displayOrder: i + 1, optionsJson: null, placeholder: null } });
-          await assertOk(res, 'criar campo do formulário');
-          out.push({ key: data.key, label: data.label, kind });
-        }
-        return out;
+      // Os campos valem para a empresa inteira, e um obrigatório trava a confirmação de
+      // toda festa dela: ficam fora da empresa do lote, que os outros fluxos usam (6.5, 6.13, FC-37).
+      await inFormCompany(lot, '70', async (own, login) => {
+        const fields = await createFormFields(own, [
+          { key: 'observacoes', label: 'Observações para a equipe', fieldType: 'Text', isRequired: true },
+          { key: 'tem_piscina', label: 'O local tem piscina?', fieldType: 'YesNo' },
+          { key: 'tem_bolo', label: 'Vai ter bolo?', fieldType: 'YesNo' },
+          { key: 'tema_da_festa', label: 'Tema da festa', fieldType: 'Text' },
+        ]);
+        lot.note(`Empresa dos campos: ${own.company.name}`, `${login} · ${fields}`, { for: ['CF-02', 'CF-03', 'CF-04', 'CE-02', 'CE-03', 'CE-06'] });
+        (await roleUsers(own)).slice(1).forEach((u) => lot.note(`Usuário com perfil ${u.role} (empresa dos campos)`, `Login: ${u.email} · Senha: ${u.password}`, { for: ['CE-04'] }));
       });
-      fields.forEach((f, i) => lot.note(`Campo do formulário ${i + 1}: ${f.label}`, `chave ${f.key} · ${f.kind}`, { for: [['CF-02'], ['CF-03'], ['CE-02', 'CE-03']][i] }));
-      noteAccounts(lot, 'Empresa sem campos', await companyAccounts(lot, 'campos27', 1, { confirmed: true, onboarded: true }), { for: [['CF-01']] });
-      await noteRoleUsers(lot, { for: [[], ['CE-04'], []] });
+      noteAccounts(lot, 'Empresa sem campos', await companyAccounts(lot, 'campos27', 1, { confirmed: true, onboarded: true }), { for: [['CF-01', 'CF-05', 'CE-07']] });
       await noteOtherCompany(lot, undefined, { for: ['CE-05'] });
     },
   },
@@ -858,6 +1020,313 @@ export const catalogSeeds: FlowSeed[] = [
       lot.note(`Material sem vínculo: ${glitter.name}`, 'R$ 18,00 o pote · sem perda · sem vínculo', { for: ['CE-01', 'CE-02', 'CE-03'] });
       await noteRoleUsers(lot, { for: [[], [], ['CE-05']] });
       await noteOtherCompany(lot, 'product', { for: ['CE-06'] });
+    },
+  },
+  {
+    flow: '2.20',
+    summary: 'Uma empresa própria com 3 custos adicionais ativos de valor fixo ("Presente surpresa" de R$ 50,00, repassado ao cliente, "Manutenção do brinquedo" de R$ 40,00 e "Lembrancinha" de R$ 15,00), uma regra de deslocamento de custo e uma de cobrança, um orçamento em rascunho e um usuário Financeiro; e a outra empresa da massa com um custo próprio.',
+    run: async (lot) => {
+      // Empresa própria: regra de deslocamento ativa mudaria a configuração que os outros fluxos do lote encontram.
+      await withOwnCompany(lot, 'custos220', async (account, api) => {
+        const financial = seedUserWithRoleDirect({ tenantId: account.tenantId, role: 'Financial', emailPrefix: `financeiro220.${lot.id}` });
+        noteOwnCompany(lot, 'Empresa dos custos adicionais', account, [`tela: ${lot.frontUrl}/app/settings/additional-costs`], { for: ['CF-01', 'CF-02', 'CF-03', 'CF-04', 'CE-01', 'CE-02', 'CE-03', 'CE-04', 'CE-06'] });
+        lot.note('Financeiro da Empresa dos custos adicionais', `Login: ${financial.email} · Senha: ${financial.password}`, { for: ['CE-05'] });
+        const costs = [
+          { name: 'Presente surpresa', amount: 50, passThroughToClient: true },
+          { name: 'Manutenção do brinquedo', amount: 40 },
+          { name: 'Lembrancinha', amount: 15 },
+        ];
+        for (const [i, cost] of costs.entries()) {
+          await apiCreateAdditionalCost(api, cost);
+          lot.note(`Custo adicional: ${cost.name}`, `valor fixo de R$ ${cost.amount},00 · ${cost.passThroughToClient ? 'repassado ao cliente' : 'por conta da empresa'} · ativo`, { for: [[], ['CF-03'], ['CF-04']][i] });
+        }
+        await apiCreateDisplacementRule(api, { name: 'Transporte de equipe', purpose: 'Cost', amountPerKm: 2 });
+        lot.note('Regra de deslocamento de custo: Transporte de equipe', 'R$ 2,00 por km, ida e volta · aparece na lista de regras do custo', { for: ['CF-02', 'CE-02', 'CE-03'] });
+        await apiCreateDisplacementRule(api, { name: 'Deslocamento cobrado', purpose: 'Charge', amountPerKm: 4 });
+        lot.note('Regra de deslocamento de cobrança: Deslocamento cobrado', 'R$ 4,00 por km, ida e volta · não aparece na lista de regras do custo', { for: ['CE-03'] });
+        const [person] = randomPeople(lot.rng, lot.id, 1, 'cliente220');
+        const client = await apiCreateClient(api, { name: person!.name, email: person!.email, phone: person!.phone, document: person!.cpf });
+        const activity = await apiCreateActivity(api, { name: `Oficina de máscaras ${lot.id}`, price: 60 });
+        const eventDate = dayPlus(40);
+        const budget = await apiCreateBudget(api, { clientId: client.id, activityIds: [activity.id], eventDate, eventLocation: VENUES[0]! });
+        lot.note(`Orçamento em rascunho de ${person!.name}`, `festa em ${brDate(eventDate)} · atividade ${activity.name} · ${lot.frontUrl}/app/budgets/${budget.id}`, { for: ['CF-01', 'CF-03'] });
+      });
+      await inOtherCompany(lot, (api) => apiCreateAdditionalCost(api, { name: 'Brinde da outra empresa', amount: 25 }));
+      await noteOtherCompany(lot, undefined, { for: ['CE-06'] });
+    },
+  },
+  {
+    flow: '2.21',
+    summary: '5 atividades publicadas na Biblioteca de Atividades com o código do lote no nome (uma de 4 a 6 anos e 25 minutos, uma que a empresa do lote já importou, uma com 2 materiais, uma para o Super Admin tirar do acervo e uma importada só pela outra empresa da massa), um usuário de cada perfil e o acesso do Super Admin.',
+    run: async (lot) => {
+      // O acervo é um só para a plataforma: só a primeira cabe em "4 a 6 anos, até 30 minutos" entre as do lote.
+      const hunt = `Caça às pistas dos bichos ${lot.id}`;
+      seedCommunityActivityDirect({ name: hunt, category: 'Caça ao tesouro e gincana', description: 'As crianças seguem pegadas de bichos pelo salão até a toca.', minAge: 4, maxAge: 6, durationMinutes: 25 });
+      lot.note(`Atividade da biblioteca: ${hunt}`, `4 a 6 anos · 25 minutos · ainda não importada · busque por "${lot.id}" se ela não estiver na primeira página`, { for: ['CF-01'] });
+
+      const imported = `Corrida das cores ${lot.id}`;
+      const importedId = seedCommunityActivityDirect({ name: imported, category: 'Circuito e movimento', description: 'Cada cor chamada manda o grupo correr para um canto.', minAge: 7, maxAge: 12, durationMinutes: 40 });
+      await assertOk(await lot.api.post(`/api/community-library/${importedId}/import`), 'POST /api/community-library/{id}/import (massa 2.21)');
+      lot.note(`Atividade já importada: ${imported}`, '7 a 12 anos · 40 minutos · a empresa do lote já a importou', { for: ['CF-02'] });
+
+      const withMaterials = `Oficina de carimbos ${lot.id}`;
+      seedCommunityActivityDirect({
+        name: withMaterials, category: 'Oficinas criativas', description: 'Carimbos de esponja e tinta para decorar uma sacola.', minAge: 7, maxAge: 10, durationMinutes: 45,
+        materialsText: '• Sacola de papel — 1 por criança\n• Carimbo de esponja — reutilizável (não consumido)',
+      });
+      lot.note(`Atividade com materiais: ${withMaterials}`, '7 a 10 anos · 45 minutos · materiais: Sacola de papel (1 por criança) e Carimbo de esponja (reutilizável)', { for: ['CF-03'] });
+
+      const toArchive = `Teatro de sombras ${lot.id}`;
+      seedCommunityActivityDirect({ name: toArchive, category: 'Teatro e faz de conta', description: 'Histórias contadas com as mãos atrás de um lençol.', minAge: 8, maxAge: 12, durationMinutes: 35 });
+      lot.note(`Atividade para tirar do acervo: ${toArchive}`, `8 a 12 anos · 35 minutos · o Super Admin a arquiva em ${lot.superAdminUrl}/super-admin/community-library`, { for: ['CE-02'] });
+      superAdminLogin(lot);
+      lot.note('Super Admin', 'login e segredo do app autenticador na tabela "Como entrar" do lote', { for: ['CE-02'] });
+
+      const elsewhere = `Estátua musical ${lot.id}`;
+      const elsewhereId = seedCommunityActivityDirect({ name: elsewhere, category: 'Música e dança', description: 'Quando a música para, ninguém se mexe.', minAge: 7, maxAge: 11, durationMinutes: 50 });
+      await inOtherCompany(lot, async (api) => assertOk(await api.post(`/api/community-library/${elsewhereId}/import`), 'POST /api/community-library/{id}/import (massa 2.21, outra empresa)'));
+      lot.note(`Atividade importada só pela outra empresa: ${elsewhere}`, '7 a 11 anos · 50 minutos · a empresa do lote não a importou', { for: ['CE-04'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-03']] });
+      lot.note('Busca sem resultado', 'na Biblioteca de Atividades da empresa do lote, busque por "xyzxyz"', { for: ['CE-01'] });
+    },
+  },
+  {
+    flow: '2.22',
+    summary: '6 produtos próprios do fluxo (um sem nenhuma compra, um com 100, um com 5 e sem mínimo, um com 20 e um com 3 no Local Principal, e um com 5 no "Barracão"), os locais "Casa da Maria", vazio, e "Barracão", um usuário de cada perfil e a outra empresa da massa com um produto com saldo e um local próprios.',
+    run: async (lot) => {
+      const maria = `Casa da Maria ${lot.id}`;
+      const shed = `Barracão ${lot.id}`;
+      await apiCreateStockLocation(lot.api, maria);
+      const shedId = (await apiCreateStockLocation(lot.api, shed)).id;
+      const items: Array<[string, number]> = [['Copo de papel', 0], ['Balão perolado', 100], ['Tinta para rosto', 5], ['Cola bastão', 20], ['Corante em gel', 3]];
+      for (const [i, [name, quantity]] of items.entries()) {
+        const product = await stockProduct(lot, name, quantity);
+        lot.note(`Produto: ${product.name}`, quantity === 0 ? 'nenhuma compra registrada' : `${quantity} un no Local Principal · sem mínimo`, { for: [['CF-01'], ['CF-02', 'CE-07'], ['CF-03'], ['CF-04'], ['CE-01', 'CE-02']][i] });
+      }
+      lot.note(`Local vazio: ${maria}`, 'ativo, sem nenhum saldo', { for: ['CF-02', 'CE-01', 'CE-07'] });
+      const rope = await stockProduct(lot, 'Corda de sisal', 5, lot.api, shedId);
+      lot.note(`Local com saldo: ${shed}`, `ativo · 5 un de ${rope.name}`, { for: ['CE-03', 'CE-04'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-05']] });
+      const other = await inOtherCompany(lot, async (api) => {
+        const location = `Depósito da outra empresa ${lot.id}`;
+        await apiCreateStockLocation(api, location);
+        return { location, product: await stockProduct(lot, 'Fita da outra empresa', 12, api) };
+      });
+      lot.note('Estoque da outra empresa', `produto ${other.product.name}, com 12 un · local ${other.location} · nenhum dos dois aparece na empresa do lote`, { for: ['CE-08'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-08'] });
+    },
+  },
+  {
+    flow: '2.23',
+    summary: '2 produtos próprios do fluxo sem reserva (um com 20 e um com 10 no Local Principal), 3 reservas manuais ativas de 3 unidades, cada uma num produto próprio com 20, uma festa aceita com material reservado, um usuário de cada perfil e a outra empresa da massa com uma reserva própria.',
+    run: async (lot) => {
+      const kit = await stockProduct(lot, 'Kit de aventais', 20);
+      lot.note(`Produto livre: ${kit.name}`, '20 un no Local Principal · nada reservado', { for: ['CF-01', 'CE-02', 'CE-03'] });
+      const powder = await stockProduct(lot, 'Purpurina em pó', 10);
+      lot.note(`Produto com pouco saldo: ${powder.name}`, '10 un no Local Principal · nada reservado', { for: ['CE-05'] });
+      const primaryId = await apiPrimaryStockLocationId(lot.api);
+      const reserved: Array<[string, string]> = [['Cone colorido', 'Pintura dos cones'], ['Bambolê dobrável', 'Conserto do encaixe'], ['Corda de pular longa', 'Separado para a mostra da escola']];
+      for (const [i, [name, reason]] of reserved.entries()) {
+        const product = await stockProduct(lot, name, 20);
+        await apiCreateStockReservation(lot.api, { productId: product.id, locationId: primaryId, quantity: 3, reason });
+        lot.note(`Reserva manual de 3 un de ${product.name}`, `ativa · motivo "${reason}" · saldo de 20 un no Local Principal, 17 disponíveis`, { for: [['CF-02'], ['CF-03'], ['CE-04']][i] });
+      }
+      const canvas = await stockProduct(lot, 'Tela de pintura', 60);
+      const activity = await apiCreateActivity(lot.api, {
+        name: `Oficina de telas ${lot.id}`, price: 45, status: 'Active',
+        activityProducts: [{ productId: canvas.id, qtyPerChild: 1, isChecklistOnly: false }],
+      });
+      const client = await ownClient(lot, 'cliente223');
+      const eventDate = lot.freeDay(dayPlus(24));
+      const { eventId } = await setupAcceptedEvent(lot.api, { clientId: client.id, activityIds: [activity.id], budget: { eventDate, childrenCount: 15, eventLocation: VENUES[1]! } });
+      lot.note(`Festa com material reservado: ${client.name}`, `${brDate(eventDate)} · 15 crianças · reserva de ${canvas.name} · ${lot.frontUrl}/app/events/${eventId}`, { for: ['CE-01'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-06']] });
+      const otherProduct = await inOtherCompany(lot, async (api) => {
+        const product = await stockProduct(lot, 'Tecido da outra empresa', 20, api);
+        await apiCreateStockReservation(api, { productId: product.id, locationId: await apiPrimaryStockLocationId(api), quantity: 4, reason: 'Reserva da outra empresa' });
+        return product;
+      });
+      lot.note('Reserva da outra empresa', `4 un de ${otherProduct.name} · não aparece na empresa do lote`, { for: ['CE-07'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-07'] });
+    },
+  },
+  {
+    flow: '2.24',
+    summary: 'Na empresa do lote, 2 produtos sem saldo, 5 rascunhos de entrada de compra (para descartar, desmarcar o item, abrir em duas abas, repetir o produto e consultar como Financeiro) e um usuário de cada perfil; 4 empresas próprias: uma com a mesma nota aplicada e em rascunho, uma com a leitura da nota ligada, as fotos para enviar e um rascunho sem fornecedor, uma com a franquia de imagens do mês usada e uma com a leitura desligada e um rascunho de 200 itens; e a outra empresa da massa com um rascunho próprio.',
+    run: async (lot) => {
+      const issuedAt = tenantDayPlus(-1);
+      const balloon = await stockProduct(lot, 'Balão estampado', 0);
+      const paint = await stockProduct(lot, 'Tinta de tecido', 0);
+      lot.note('Nota para digitar', `fornecedor "Atacado da Festa ${lot.id}" · nº 12345 · data ${brDate(issuedAt)} · 10 un de ${balloon.name} a R$ 3,50 · 4 un de ${paint.name} a R$ 12,25 · total R$ 84,00 · os dois produtos estão sem saldo`, { for: ['CF-01'] });
+      lot.note('CNPJ com dígito errado para digitar', '11.222.333/0001-99', { for: ['CE-05'] });
+
+      const drafts: Array<[string, string]> = [
+        ['Fita de cetim', 'para descartar'],
+        ['Cartolina dupla', 'desmarque o único item'],
+        ['Lantejoula', 'abra em duas abas'],
+        ['Palito de sorvete', 'acrescente este mesmo produto'],
+        ['EVA colorido', 'abra com o Financeiro'],
+      ];
+      for (const [i, [name, hint]] of drafts.entries()) {
+        const product = await stockProduct(lot, name, 0);
+        const supplierName = `Papelaria ${name} ${lot.id}`;
+        const draft = await apiCreatePurchaseEntry(lot.api, { supplierName, issuedAt, invoiceNumber: `20${i + 1}`, lines: [{ productId: product.id, quantity: 6, unitPrice: 2.5 }] });
+        lot.note(`Rascunho de ${supplierName}`, `nota nº 20${i + 1} · 1 item marcado: 6 un de ${product.name} a R$ 2,50 · ${hint} · ${purchaseUrl(lot, draft.id)}`, { for: [['CF-03'], ['CE-01'], ['CE-03'], ['CE-04'], ['CE-07']][i] });
+      }
+      await noteRoleUsers(lot, { for: [[], [], ['CE-07']] });
+
+      // Empresa própria: a nota aplicada lança uma despesa, que entraria nas contas dos outros fluxos do lote.
+      await withOwnCompany(lot, 'repetida224', async (account, api) => {
+        const product = await stockProduct(lot, 'Sacola de papel', 0, api);
+        const invoice = { supplierName: 'Distribuidora Alegria', supplierDocument: randomCnpj(lot.rng), invoiceNumber: '98765', issuedAt, lines: [{ productId: product.id, quantity: 8, unitPrice: 5 }] };
+        await apiApplyPurchaseEntry(api, await apiCreatePurchaseEntry(api, invoice));
+        const again = await apiCreatePurchaseEntry(api, invoice);
+        noteOwnCompany(lot, 'Empresa da nota repetida', account, [`nota nº 98765 da Distribuidora Alegria já aplicada: 8 un de ${product.name} e despesa de R$ 40,00`, `rascunho da mesma nota: ${purchaseUrl(lot, again.id)}`], { for: ['CE-02'] });
+      });
+
+      await withOwnCompany(lot, 'leitura224', async (account, api) => {
+        await enableInvoiceReading(account, api);
+        const known = await stockProduct(lot, 'Balão metalizado', 0, api);
+        const photo = invoicePhoto(lot, 'legivel');
+        await armInvoiceReading(photo, {
+          supplierName: 'Casa das Festas', supplierDocument: randomCnpj(lot.rng), invoiceNumber: '45871', accessKey: null, issuedAt, totalAmount: 72.8,
+          lines: [
+            { rawDescription: known.name, rawUnit: 'un', rawCode: null, quantity: 10, unitPrice: 3.5, totalPrice: 35 },
+            { rawDescription: 'CAFE TORRADO 500G', rawUnit: 'UN', rawCode: null, quantity: 2, unitPrice: 18.9, totalPrice: 37.8 },
+          ],
+        });
+        // Rascunho sem fornecedor: a tela e a API recusam digitá-lo, só a leitura o cria.
+        const noSupplier = invoicePhoto(lot, 'sem fornecedor');
+        await armInvoiceReading(noSupplier, {
+          supplierName: null, supplierDocument: null, invoiceNumber: null, accessKey: null, issuedAt, totalAmount: 21,
+          lines: [{ rawDescription: known.name, rawUnit: 'un', rawCode: null, quantity: 6, unitPrice: 3.5, totalPrice: 21 }],
+        });
+        const incompleteId = await readInvoice(account, api, noSupplier);
+        noteOwnCompany(lot, 'Empresa com a leitura da nota ligada', account, ['"Ler a nota da compra" ligada na Central de IA', `produto do catálogo: ${known.name}`], { for: ['CF-02', 'CE-06', 'CE-08', 'CE-09'] });
+        lot.note('Foto da nota legível', `${lotFile(lot, '2-24-nota-legivel.png', photo)} · a leitura traz Casa das Festas, data ${brDate(issuedAt)}, 10 un de ${known.name} e "CAFE TORRADO 500G", que não está no catálogo · texto preparado no simulador da IA: teste sem reiniciar a aplicação`, { for: ['CF-02'] });
+        // Sem nada armado, o simulador responde um texto sem itens: a leitura falha como na foto que não é nota.
+        lot.note('Foto que não é nota', lotFile(lot, '2-24-foto-sem-nota.png', invoicePhoto(lot, 'sem itens')), { for: ['CE-06'] });
+        lot.note('Rascunho sem fornecedor', `lido de uma foto · 1 item marcado · ${purchaseUrl(lot, incompleteId)}`, { for: ['CE-08'] });
+        const four = [1, 2, 3, 4].map((n) => lotFile(lot, `2-24-foto-${n}-de-4.png`, invoicePhoto(lot, `parte ${n}`)));
+        lot.note('4 fotos para escolher juntas', four.join(' · '), { for: ['CE-09'] });
+        lot.note('Nota em PDF', lotFile(lot, '2-24-nota.pdf', '%PDF-1.4\n%%EOF\n'), { for: ['CE-09'] });
+      });
+
+      await withOwnCompany(lot, 'franquia224', async (account, api) => {
+        await enableInvoiceReading(account, api, 5);
+        noteOwnCompany(lot, 'Empresa sem saldo de imagens', account, ['leitura da nota ligada', '5 de 5 imagens do mês usadas (vale até o fim do mês da carga)', `foto para enviar: ${lotFile(lot, '2-24-foto-sem-saldo.png', invoicePhoto(lot, 'sem saldo'))}`], { for: ['CE-14'] });
+      });
+
+      await withOwnCompany(lot, 'desligada224', async (account, api) => {
+        enableFeatureFlagDirect(account.tenantId, 'feature_ai_multimodal');
+        await apiSetAiFeature(api, 'ai_purchase_invoice', false);
+        // Aqui o catálogo está vazio: nenhum dos 200 itens casa com produto, e nenhum repete.
+        const full = await apiCreatePurchaseEntry(api, {
+          supplierName: 'Armarinho Mil Itens', issuedAt, invoiceNumber: '200200',
+          lines: Array.from({ length: 200 }, (_, i) => ({ rawDescription: `Item ${String(i + 1).padStart(3, '0')} da nota`, quantity: 1, unitPrice: 1.5 })),
+        });
+        noteOwnCompany(lot, 'Empresa com a leitura da nota desligada', account, ['"Ler a nota da compra" desligada na Central de IA', `rascunho com 200 itens sem produto: ${purchaseUrl(lot, full.id)}`], { for: ['CE-10', 'CE-13'] });
+      });
+
+      const otherDraftId = await inOtherCompany(lot, async (api) => {
+        const product = await stockProduct(lot, 'Papel da outra empresa', 0, api);
+        return (await apiCreatePurchaseEntry(api, { supplierName: 'Fornecedor da outra empresa', issuedAt, invoiceNumber: '777', lines: [{ productId: product.id, quantity: 3, unitPrice: 4 }] })).id;
+      });
+      lot.note('Rascunho da outra empresa', `fornecedor "Fornecedor da outra empresa" · ${purchaseUrl(lot, otherDraftId)} · abra logado na empresa do lote`, { for: ['CE-11'] });
+    },
+  },
+  {
+    flow: '2.25',
+    summary: 'Uma empresa própria com 4 clientes ativos que fazem aniversário (3 neste mês, um deles hoje, e 1 no mês que vem), 2 prospectos, 1 cliente inativo que faz aniversário neste mês e 1 cliente sem data de nascimento; e uma segunda empresa própria com um cliente que faz aniversário neste mês.',
+    run: async (lot) => {
+      const [, month, day] = tenantDayPlus(0).split('-').map(Number) as [number, number, number];
+      const nextMonth = (month % 12) + 1;
+      const emptyMonth = (nextMonth % 12) + 1;
+      // Dias que existem em qualquer mês, nunca o de hoje; 1988 é bissexto, para a carga de 29 de fevereiro.
+      const [first, second] = [6, 14, 22].filter((d) => d !== day) as [number, number];
+      await withOwnCompany(lot, 'aniversarios225', async (account, api) => {
+        const people = randomPeople(lot.rng, lot.id, 8, 'cliente225');
+        const create = (p: Person, birthDate?: string) => apiCreateClient(api, { name: p.name, email: p.email, phone: p.phone, document: p.cpf, birthDate });
+        noteOwnCompany(lot, 'Empresa dos aniversariantes', account, [`mês da carga: ${MONTHS[month - 1]}`, `mês sem aniversariante: ${MONTHS[emptyMonth - 1]}`], { for: ['CF-01', 'CF-02', 'CE-01', 'CE-02', 'CE-03', 'CE-04'] });
+        const birthdays = [
+          `1988-${pad2(month)}-${pad2(day)}`,
+          `1990-${pad2(month)}-${pad2(first)}`,
+          `1979-${pad2(month)}-${pad2(second)}`,
+          `1985-${pad2(nextMonth)}-10`,
+        ];
+        for (const [i, birthDate] of birthdays.entries()) {
+          await create(people[i]!, birthDate);
+          lot.note(`Aniversariante: ${people[i]!.name}`, `cliente ativo · nascimento em ${brDate(birthDate)}${i === 0 ? ' · faz aniversário no dia da carga' : i === 3 ? ' · mês que vem' : ''}`, { for: ['CF-01'] });
+        }
+        for (const person of people.slice(4, 6)) {
+          setClientProspectDirect((await create(person)).id);
+          lot.note(`Prospecto: ${person.name}`, 'não é parceiro · sem data de nascimento', { for: ['CF-02'] });
+        }
+        const inactive = people[6]!;
+        const inactiveBirth = `1982-${pad2(month)}-18`;
+        const { id } = await create(inactive, inactiveBirth);
+        await assertOk(
+          await api.put(`/api/clients/${id}`, {
+            data: { type: 'PF', name: inactive.name, document: inactive.cpf, email: inactive.email, phone: inactive.phone, address: null, notes: null, status: 'Inactive', birthDate: inactiveBirth },
+          }),
+          'PUT /api/clients/{id} (massa 2.25)',
+        );
+        lot.note(`Cliente inativo: ${inactive.name}`, `nascimento em ${brDate(inactiveBirth)}`, { for: ['CE-04'] });
+        await create(people[7]!);
+        lot.note(`Cliente sem data de nascimento: ${people[7]!.name}`, 'ativo', { for: ['CE-04'] });
+      });
+      await withOwnCompany(lot, 'vizinha225', async (account, api) => {
+        const [person] = randomPeople(lot.rng, lot.id, 1, 'vizinho225');
+        const birthDate = `1991-${pad2(month)}-${pad2(first)}`;
+        await apiCreateClient(api, { name: `${person!.name} da Vizinha`, email: person!.email, phone: person!.phone, document: person!.cpf, birthDate });
+        noteOwnCompany(lot, 'Segunda empresa', account, [`cliente ativo ${person!.name} da Vizinha, nascimento em ${brDate(birthDate)}`], { for: ['CE-02'] });
+      });
+    },
+  },
+  {
+    flow: '2.26',
+    summary: '3 empresas próprias com o link do formulário do cliente em cada festa: uma com um campo de cada tipo, 3 festas aceitas (uma já respondida) e o usuário Financeiro; uma com 5 campos que mudam depois de respondidos e 3 festas (duas já respondidas); e uma sem nenhum campo, com uma festa.',
+    run: async (lot) => {
+      await inFormCompany(lot, '71', async (own, login) => {
+        const fields = await createFormFields(own, [
+          { key: 'cor_da_decoracao', label: 'Cor da decoração', fieldType: 'Text', isRequired: true, placeholder: 'Ex.: azul e branco' },
+          { key: 'recado', label: 'Recado para a equipe', fieldType: 'Textarea' },
+          { key: 'mesas', label: 'Quantas mesas?', fieldType: 'Number' },
+          { key: 'tem_bolo', label: 'Vai ter bolo?', fieldType: 'YesNo' },
+          { key: 'dia_da_visita', label: 'Dia da visita ao local', fieldType: 'Date' },
+          { key: 'espaco', label: 'Qual espaço?', fieldType: 'Select', options: ['Salão', 'Jardim'] },
+          { key: 'doces', label: 'Quais doces?', fieldType: 'MultiSelect', options: ['Pipoca', 'Sorvete', 'Algodão-doce'] },
+        ]);
+        lot.note(`Empresa da página do cliente: ${own.company.name}`, `${login} · ${fields}`, { for: ['CF-01', 'CF-02', 'CE-01'] });
+        const [open, required, answered] = await acceptedEvents(own);
+        lot.note('Festa para o cliente responder', await formPartyLine(own, open!), { for: ['CF-01'] });
+        lot.note('Festa do campo obrigatório', await formPartyLine(own, required!), { for: ['CE-01'] });
+        lot.note(
+          'Festa já respondida',
+          await formPartyLine(own, answered!, { cor_da_decoracao: 'Azul e branco', recado: 'O salão fecha às 22h', mesas: 8, tem_bolo: false, espaco: 'Jardim', doces: ['Pipoca', 'Sorvete'] }),
+          { for: ['CF-02', 'CE-06'] },
+        );
+        const financial = (await roleUsers(own))[2]!;
+        lot.note('Usuário com perfil Financeiro (empresa da página do cliente)', `Login: ${financial.email} · Senha: ${financial.password}`, { for: ['CE-06'] });
+      });
+      await inFormCompany(lot, '72', async (own, login) => {
+        const fields = await createFormFields(own, [
+          { key: 'musica', label: 'Música preferida', fieldType: 'Text' },
+          { key: 'convite', label: 'Frase do convite', fieldType: 'Text' },
+          { key: 'espaco', label: 'Qual espaço?', fieldType: 'Select', options: ['Salão', 'Jardim', 'Varanda'] },
+          { key: 'doces', label: 'Quais doces?', fieldType: 'MultiSelect', options: ['Pipoca', 'Sorvete', 'Algodão-doce'] },
+          { key: 'entrada', label: 'Por onde a equipe entra?', fieldType: 'Select', options: ['Portão', 'Garagem', 'Recepção'] },
+        ]);
+        lot.note(`Empresa dos campos que mudam: ${own.company.name}`, `${login} · ${fields}`, { for: ['CE-03', 'CE-04', 'CE-05'] });
+        const [open, retired, options] = await acceptedEvents(own);
+        lot.note('Festa da opção retirada durante a resposta', await formPartyLine(own, open!), { for: ['CE-03'] });
+        lot.note('Festa com resposta de campos que saem', await formPartyLine(own, retired!, { musica: 'Aquarela', convite: 'Venha brincar' }), { for: ['CE-04'] });
+        lot.note('Festa com resposta de opções que saem', await formPartyLine(own, options!, { espaco: 'Varanda', doces: ['Pipoca', 'Sorvete'] }), { for: ['CE-05'] });
+      });
+      await inFormCompany(lot, '73', async (own, login) => {
+        const [party] = await acceptedEvents(own, 15, 1);
+        lot.note(`Empresa do campo criado na hora: ${own.company.name}`, `${login} · nenhum campo · festa aceita: ${await formPartyLine(own, party!)}`, { for: ['CE-02'] });
+      });
     },
   },
 ];

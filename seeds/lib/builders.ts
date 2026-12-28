@@ -1019,6 +1019,16 @@ export function otherCompanyWithData(lot: Lot): Promise<OtherCompany> {
   });
 }
 
+/** Roda `build` com a API do dono da outra empresa da massa (o registro "da outra empresa" do cenário de isolamento) e fecha a API. */
+export async function inOtherCompany<T>(lot: Lot, build: (api: APIRequestContext) => Promise<T>): Promise<T> {
+  const api = await extraCompanyApi(await otherCompanyWithData(lot));
+  try {
+    return await build(api);
+  } finally {
+    await api.dispose();
+  }
+}
+
 // ──────────────── um registro por cenário (Etapa 566, PLANO-COBERTURA-DOS-CENARIOS-DE-TESTE §4 regra 1) ────────────────
 
 export interface SeededAccount {
@@ -1073,6 +1083,16 @@ export async function ownCompany(lot: Lot, tag: string): Promise<{ account: Seed
 /** Uma anotação por empresa própria: o login do dono e o que a carga criou nela. */
 export function noteOwnCompany(lot: Lot, label: string, account: SeededAccount, parts: string[], noteFor?: NoteFor): void {
   lot.note(`${label}: ${account.name}`, `Login do dono: ${account.email} · Senha: ${account.password} · ${parts.join(' · ')}`, noteFor);
+}
+
+/** Tentativas de entrada com a senha errada (cada uma vira "Falha de login" da conta). */
+export async function wrongLogins(email: string, count: number): Promise<void> {
+  const anon = await createApiContext();
+  try {
+    for (let i = 0; i < count; i++) await anon.post('/api/auth/login', { data: { email, password: `Errada#${i}x9` } });
+  } finally {
+    await anon.dispose();
+  }
 }
 
 export interface SeededInvitation {

@@ -1,10 +1,12 @@
 import { createApiContext, createBearerApiContext, signupAndConfirm } from '../../helpers/api-client';
 import { apiCompleteOnboarding } from '../../helpers/api-entities';
 import { enableFeatureFlagDirect, seedUserWithRoleDirect, setTenantSubdomainDirect } from '../../helpers/db-helper';
-import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
-import { blockedUsers, companyAccounts, draftBudgets, invitations, noteBudgets, sentBudgets } from '../lib/builders';
+import { fakeOpenAi } from '../../helpers/fake-providers';
+import { apiChangeTenantPlanBySuperAdmin, seededPanelApi } from '../../helpers/platform-panel';
+import { assertOk } from '../../helpers/response';
+import { blockedUsers, companyAccounts, draftBudgets, extraCompanyApi, invitations, noteBudgets, noteOwnCompany, SeededAccount, sentBudgets } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { LOT_PASSWORD, Lot } from '../lib/lot';
+import { LOT_PASSWORD, Lot, lotFile } from '../lib/lot';
 import {
   noteAccounts,
   noteActivities,
@@ -18,6 +20,8 @@ import {
   noteRoleUsers,
 } from '../lib/notes';
 import { randomCompanyName, randomPeople } from '../lib/random';
+import { asSuperAdmin, PLATFORM_AI_URL, turnOnPlatformAi } from './16-super-admin';
+import { noteOwner, owner } from './17-security';
 
 const ROLES = ['Administrador', 'Gestor', 'Financeiro'];
 
@@ -62,6 +66,21 @@ async function companyWithAddress(lot: Lot, index: number, address: string | nul
     `Empresa com endereço ${withLeads ? 'e com' : 'e sem'} o add-on de Leads: ${name}`,
     `Endereço: ${slug} · Login do dono: ${owner!.email} · Senha: ${LOT_PASSWORD} · digite "${slug}" na empresa do lote para ver a recusa de endereço em uso`,
   );
+}
+
+/** Empresa própria sem uma IA da plataforma, tirada pelo Super Admin. */
+async function companyWithoutPlatformAi(lot: Lot, tag: string, feature: string): Promise<SeededAccount> {
+  const account = await setupCompany(lot, tag);
+  await asSuperAdmin('platform_ai.tenant.update', async (panel, headers) =>
+    assertOk(await panel.put(`${PLATFORM_AI_URL}/${feature}/tenants/${account.tenantId}`, { headers, data: { excluded: true, reason: `Empresa sem o assistente (massa ${lot.id})` } }), `tirar ${feature} da empresa (massa)`),
+  );
+  return account;
+}
+
+/** Empresa própria do cenário, com o assistente inicial concluído e nada configurado depois dele. */
+async function setupCompany(lot: Lot, tag: string): Promise<SeededAccount> {
+  const [account] = await companyAccounts(lot, tag, 1, { confirmed: true, onboarded: true });
+  return account!;
 }
 
 export const onboardingSeeds: FlowSeed[] = [
@@ -117,15 +136,17 @@ export const onboardingSeeds: FlowSeed[] = [
   },
   {
     flow: '1.5',
-    summary: '3 usuários com login e senha conhecidos (Administrador, Gestor, Financeiro), além do dono, 2 contas de outra empresa que ainda não confirmaram o e-mail (o link está no simulador de e-mail), 3 contas com e-mail confirmado para recuperar a senha e 3 acessos ao Portal de colaborador.',
+    summary: '3 usuários com login e senha conhecidos (Administrador, Gestor, Financeiro), além do dono, 2 contas de outra empresa que ainda não confirmaram o e-mail (o link está no simulador de e-mail), 5 contas com e-mail confirmado para recuperar a senha, 2 empresas com o Dono já com o app autenticador e 3 acessos ao Portal de colaborador.',
     run: async (lot) => {
       noteCompany(lot);
       await noteRoleUsers(lot);
       noteAccounts(lot, 'Conta sem e-mail confirmado', await companyAccounts(lot, 'naoconf15', 2, { confirmed: false }), { for: [['CF-01'], ['CE-01']] });
-      noteAccounts(lot, 'Conta com e-mail confirmado', await companyAccounts(lot, 'senha15', 3, { confirmed: true, onboarded: true }), {
-        for: [['CF-02'], ['CE-03'], ['CE-05']],
+      noteAccounts(lot, 'Conta com e-mail confirmado', await companyAccounts(lot, 'senha15', 5, { confirmed: true, onboarded: true }), {
+        for: [['CF-02'], ['CE-03'], ['CE-05'], ['CF-05'], ['CE-07']],
       });
-      await notePortalUsers(lot, { for: [['CF-03'], ['CE-06'], []] });
+      noteOwner(lot, 'Empresa da senha redefinida com o app', await owner(lot, 'senha15app', true), ['nenhum dispositivo confiável'], { for: ['CF-04'] });
+      noteOwner(lot, 'Empresa da verificação aberta antes da senha nova', await owner(lot, 'senha15aberta', true), [], { for: ['CE-08'] });
+      await notePortalUsers(lot, { for: [['CF-03'], ['CE-06'], ['CE-09']] });
     },
   },
   {
@@ -156,13 +177,15 @@ export const onboardingSeeds: FlowSeed[] = [
   },
   {
     flow: '1.8',
-    summary: '3 usuários ativos com login (Administrador, Gestor, Financeiro) para bloquear e desbloquear, além do dono que faz o bloqueio, 3 Gestores já bloqueados, com login e senha, e uma outra empresa com dados.',
+    summary: '3 usuários ativos com login (Administrador, Gestor, Financeiro) para bloquear e desbloquear, além do dono que faz o bloqueio, 3 Gestores já bloqueados, com login e senha, 1 Gestor próprio para pedir a exclusão da conta, e uma outra empresa com dados.',
     run: async (lot) => {
       noteCompany(lot, { for: ['CE-02'] });
       await noteRoleUsers(lot, { for: [[], ['CF-01', 'CF-02', 'CE-01'], ['CE-04']] });
       (await blockedUsers(lot)).forEach((u, i) =>
         lot.note(`Gestor bloqueado ${i + 1}`, `Login: ${u.email} · Senha: ${u.password}`, { for: [['CE-03'], ['CE-05'], ['CF-03']][i] }),
       );
+      const leaving = seedUserWithRoleDirect({ tenantId: lot.company.tenantId, role: 'Manager', emailPrefix: `exclui18.${lot.id}` });
+      lot.note('Gestor que pede a exclusão da conta', `Login: ${leaving.email} · Senha: ${leaving.password}`, { for: ['CF-04', 'CF-05'] });
       await noteOtherCompany(lot, undefined, { for: ['CE-06'] });
     },
   },
@@ -190,6 +213,85 @@ export const onboardingSeeds: FlowSeed[] = [
       const slug = setTenantSubdomainDirect(lot.company.tenantId, `links-${lot.id}`);
       lot.note('Endereço da empresa do lote', `${slug} · gravado depois dos 3 orçamentos enviados; os links novos saem nele`);
       await companyWithAddress(lot, 5, `outra-${lot.id}`, false);
+    },
+  },
+  {
+    flow: '1.12',
+    summary: '6 empresas próprias recém-criadas, com a sede sem endereço: uma para preencher a sede na tela, uma para adiar e dispensar itens, uma para a entrevista com a IA, uma que ainda não aceitou o aviso, uma com o aviso já aceito e duas respostas prontas (uma que a IA não entende e uma sem nenhum dado) e uma sem o assistente; a entrevista com a IA ligada para a plataforma, os logins de Administrador, Gestor e Financeiro do lote e a outra empresa da massa, já mais configurada.',
+    run: async (lot) => {
+      await turnOnPlatformAi('platform.setup_interview');
+      noteOwnCompany(lot, 'Empresa sem sede', await setupCompany(lot, 'sede112'), ['sede sem endereço'], { for: ['CF-01'] });
+      noteOwnCompany(lot, 'Empresa com itens a dispensar', await setupCompany(lot, 'dispensa112'), ['todos os itens pendentes, nenhum adiado nem dispensado'], { for: ['CF-02', 'CF-04', 'CE-01'] });
+
+      // As respostas da IA ficam armadas na memória do simulador, cada uma pelo código que vai dentro da frase digitada.
+      const address = `sede${lot.id}`;
+      await fakeOpenAi.scriptNext(address, JSON.stringify({ zipCode: '80020100', street: 'Rua das Palmeiras', number: '120', neighborhood: 'Centro', city: 'Curitiba', state: 'PR' }));
+      noteOwnCompany(
+        lot,
+        'Empresa da entrevista',
+        await setupCompany(lot, 'entrevista112'),
+        [`responda à pergunta da sede com: "Ficamos na Rua das Palmeiras, 120, Centro, Curitiba, PR, CEP 80020-100 (${address})"`, 'uma vez só: a resposta da IA vale para o primeiro envio'],
+        { for: ['CF-03'] },
+      );
+      noteOwnCompany(lot, 'Empresa do aviso', await setupCompany(lot, 'aviso112'), ['nunca aceitou o aviso do assistente'], { for: ['CE-02'] });
+
+      const answers = await setupCompany(lot, 'respostas112');
+      const api = await extraCompanyApi(answers);
+      try {
+        await assertOk(await api.post('/api/company-setup/interview/consent'), 'aceitar o aviso da entrevista (massa 1.12)');
+      } finally {
+        await api.dispose();
+      }
+      const [unclear, empty] = [`confuso${lot.id}`, `vazio${lot.id}`];
+      // Resposta fora do formato: o back pede de novo uma vez, então ela vale para as duas tentativas.
+      await fakeOpenAi.scriptNext(unclear, 'Desculpe, nao entendi o que foi escrito.', 2);
+      await fakeOpenAi.scriptNext(empty, '{}');
+      noteOwnCompany(
+        lot,
+        'Empresa das respostas',
+        answers,
+        ['aviso do assistente já aceito', `resposta que a IA não entende: "Fica ali perto daquele lugar de sempre (${unclear})"`, `resposta sem nenhum dado: "Ainda não sei, vejo depois (${empty})"`, 'cada resposta vale para um envio'],
+        { for: ['CE-04', 'CE-05', 'CE-08'] },
+      );
+      noteOwnCompany(lot, 'Empresa sem o assistente', await companyWithoutPlatformAi(lot, 'semia112', 'platform.setup_interview'), ['entrevista com a IA tirada pelo Super Admin'], { for: ['CE-03'] });
+      await noteRoleUsers(lot, { for: [[], ['CE-06'], []] });
+      noteCompany(lot, { for: ['CE-07'] });
+      await noteOtherCompany(lot, undefined, { for: ['CE-07'] });
+    },
+  },
+  {
+    flow: '1.13',
+    summary: 'O manual publicado e o assistente de ajuda ligado para a plataforma, a empresa do lote com o Dono e os logins de Administrador, Gestor e Financeiro, uma pergunta com a resposta do assistente já pronta, uma pergunta que o manual não cobre, um texto com mais de 2.000 caracteres para colar, 3 fichas de mensagem de contato e uma empresa própria sem o assistente.',
+    run: async (lot) => {
+      await turnOnPlatformAi('platform.help_chat');
+      const sa = await seededPanelApi();
+      try {
+        // O manual é da plataforma: repetir a chamada não duplica nem apaga artigo.
+        await assertOk(await sa.post('/api/super-admin/onboarding/manual/seed'), 'publicar o manual (massa 1.13)');
+      } finally {
+        await sa.dispose();
+      }
+      noteCompany(lot, { for: ['CF-01', 'CF-02', 'CE-01', 'CE-04', 'CE-05', 'CE-06', 'CE-07'] });
+      await noteRoleUsers(lot, { for: [['CE-03'], ['CF-03'], []] });
+      lot.note('Busca que acha artigo', 'digite "calculo", sem acento: o manual tem artigo que fala de "cálculo"', { for: ['CF-01'] });
+      const question = `logo${lot.id}`;
+      await fakeOpenAi.scriptNext(
+        question,
+        JSON.stringify({ answer: 'Abra Configurações, Empresa, e envie a imagem no campo do logo.', whereToFindLabel: 'Configurações > Empresa', route: '/app/settings/company', articleSlugs: ['configurar-empresa'], confidence: 'high' }),
+      );
+      lot.note('Pergunta com resposta pronta', `digite: "Onde mudo o logo da minha empresa? (${question})" · resposta: "Abra Configurações, Empresa, e envie a imagem no campo do logo." · vale para um envio`, { for: ['CF-02'] });
+      lot.note('Texto com mais de 2.000 caracteres', lotFile(lot, '1-13-pergunta-longa.txt', 'Como configuro a minha empresa no sistema? '.repeat(60)), { for: ['CE-01'] });
+      lot.note('Busca sem resultado', 'digite "xyzinexistente"', { for: ['CE-05'] });
+      lot.note('Pergunta que o manual não cobre', 'digite "Como faço para clonar a lua?"', { for: ['CE-03', 'CE-07'] });
+      const sheets = [
+        ['Dúvida sobre orçamento', 'Consigo mandar o mesmo orçamento para dois clientes?'],
+        ['(deixe em branco)', 'Mensagem sem assunto, para ver o aviso no campo.'],
+        ['Dúvida sobre a agenda', 'Como vejo as festas do mês que vem?'],
+      ];
+      for (const [i, [subject, message]] of sheets.entries()) {
+        lot.note(`Mensagem de contato ${i + 1}`, `Categoria: Dúvida · Assunto: ${i === 1 ? subject : `${subject} ${lot.id}`} · Mensagem: ${message}`, { for: [['CF-03'], ['CE-04'], ['CE-06']][i] });
+      }
+      noteOwnCompany(lot, 'Empresa sem o assistente de ajuda', await companyWithoutPlatformAi(lot, 'semajuda113', 'platform.help_chat'), ['assistente de ajuda tirado pelo Super Admin'], { for: ['CE-02'] });
     },
   },
 ];

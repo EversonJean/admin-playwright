@@ -68,12 +68,13 @@ import {
   ownCollaborators,
   ownCompany,
   SeededAccount,
+  wrongLogins,
 } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { frontLink, Lot, LOT_PASSWORD, lotFile, NoteFor } from '../lib/lot';
 import { noteCompany, noteOtherCompany } from '../lib/notes';
 import { brDate, dayPlus, randomCnpj, randomMobile, randomPeople, VENUES } from '../lib/random';
-import { asSuperAdmin, noteSuperAdmin } from './16-super-admin';
+import { activeOperator, asSuperAdmin, noteSuperAdmin, operatorLine } from './16-super-admin';
 
 /**
  * Etapa 566 — a massa da segurança com um registro por cenário: cada conta que
@@ -87,7 +88,7 @@ const COMMON_PASSWORD = 'Password1';
 /** Endereço público que o cadastro do provedor de IA aceita (não precisa responder). */
 const PUBLIC_AI_URL = 'https://api.openai.com/v1';
 
-interface Mfa {
+export interface Mfa {
   secret: string;
   codes: string[];
 }
@@ -140,18 +141,18 @@ function mfaLine(mfa: Mfa | null, codes = false): string {
   return `verificação em duas etapas ativa: cadastre o segredo ${mfa.secret} num app autenticador${recovery}`;
 }
 
-interface Owner {
+export interface Owner {
   account: SeededAccount;
   mfa: Mfa | null;
 }
 
 /** Empresa própria do cenário, configuração inicial concluída; `mfa`: o Dono já com o app autenticador. */
-async function owner(lot: Lot, tag: string, mfa = false): Promise<Owner> {
+export async function owner(lot: Lot, tag: string, mfa = false): Promise<Owner> {
   const [account] = await companyAccounts(lot, tag, 1, { confirmed: true, onboarded: true });
   return { account: account!, mfa: mfa ? await enrollMfa(account!) : null };
 }
 
-function noteOwner(lot: Lot, label: string, o: Owner, parts: string[], noteFor: NoteFor, codes = false): void {
+export function noteOwner(lot: Lot, label: string, o: Owner, parts: string[], noteFor: NoteFor, codes = false): void {
   noteOwnCompany(lot, label, o.account, [mfaLine(o.mfa, codes), ...parts], noteFor);
 }
 
@@ -204,30 +205,20 @@ async function closedCompany(lot: Lot, tag: string): Promise<{ o: Owner; closure
   return { o, closureId: closure.id };
 }
 
-interface User {
+export interface User {
   email: string;
   password: string;
   mfa: Mfa | null;
 }
 
 /** Usuário novo de perfil interno numa empresa (a do lote ou a própria do cenário). */
-async function user(tenantId: string, role: 'Admin' | 'Manager' | 'Financial', prefix: string, mfa = false): Promise<User> {
+export async function user(tenantId: string, role: 'Admin' | 'Manager' | 'Financial', prefix: string, mfa = false): Promise<User> {
   const u = seedUserWithRoleDirect({ tenantId, role, emailPrefix: prefix });
   return { ...u, mfa: mfa ? await enrollMfa(u) : null };
 }
 
-function userLine(u: User, extra = ''): string {
+export function userLine(u: User, extra = ''): string {
   return `Login: ${u.email} · Senha: ${u.password} · ${mfaLine(u.mfa)}${extra ? ` · ${extra}` : ''}`;
-}
-
-/** Tentativas de entrada com a senha errada (cada uma vira "Falha de login" da conta). */
-async function wrongLogins(email: string, count: number): Promise<void> {
-  const anon = await createApiContext();
-  try {
-    for (let i = 0; i < count; i++) await anon.post('/api/auth/login', { data: { email, password: `Errada#${i}x9` } });
-  } finally {
-    await anon.dispose();
-  }
 }
 
 /** Link de "Esqueceu a senha?" (a stack de e2e devolve o token na resposta). */
@@ -314,7 +305,7 @@ async function formEvent(lot: Lot, tag: string, day: number): Promise<{ id: stri
 
 // ───────────────────────────── 17.10 e 17.11 — WhatsApp ─────────────────────────────
 
-interface WaCompany {
+export interface WaCompany {
   account: SeededAccount;
   api: APIRequestContext;
   phoneNumberId: string;
@@ -328,7 +319,7 @@ interface WaCompany {
  * modelos pedidos aprovados no catálogo e vinculados à WABA dela. Quem chama
  * descarta a API.
  */
-async function waCompany(lot: Lot, tag: string, templates: Array<{ name: string }> = []): Promise<WaCompany> {
+export async function waCompany(lot: Lot, tag: string, templates: Array<{ name: string }> = []): Promise<WaCompany> {
   const { account, api } = await ownCompany(lot, tag);
   // Add-ons só por SQL, aqui e nas empresas próprias deste arquivo, logo depois de criá-las:
   // a empresa ainda não leu entitlements (signup, confirmação e `complete-onboarding` não
@@ -353,7 +344,7 @@ async function inbound(lot: Lot, wa: WaCompany, text: string, phone = toE164Br(r
   return { phone, url: `${lot.frontUrl}/app/conversations/${id}`, id };
 }
 
-function waLine(wa: WaCompany): string {
+export function waLine(wa: WaCompany): string {
   return `WhatsApp conectado: número ${wa.phoneNumberId}, WABA ${wa.wabaId}`;
 }
 
@@ -367,11 +358,11 @@ async function waitReply(phone: string, since: string, expected: string): Promis
     if ((await fakeTextsTo(phone, since)).some((t) => t.includes(expected))) return;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error(`massa 17.10: a resposta "${expected}" não chegou a ${phone} em 60 s`);
+  throw new Error(`massa do WhatsApp: a resposta "${expected}" não chegou a ${phone} em 60 s`);
 }
 
 /** Manda `text` do telefone ao número da empresa e espera a resposta do assistente conter `expected`. */
-async function say(phoneNumberId: string, phone: string, text: string, expected: string): Promise<void> {
+export async function say(phoneNumberId: string, phone: string, text: string, expected: string): Promise<void> {
   const since = new Date().toISOString();
   await receiveInbound(phoneNumberId, phone, text);
   await waitReply(phone, since, expected);
@@ -511,13 +502,15 @@ export const securitySeeds: FlowSeed[] = [
   },
   {
     flow: '17.2',
-    summary: '9 empresas próprias, cada uma do seu cenário, com o Dono já com o app autenticador (uma com o Dono sem o app, recém-criado) e, em 2 delas, também um Gestor (com o app numa, sem na outra); em 6 delas a carga já marcou dispositivos confiáveis de outros navegadores (1, 2, 1, 5, um do Dono e um do Gestor, e 1 do Dono).',
+    summary: '11 empresas próprias, cada uma do seu cenário, com o Dono já com o app autenticador (uma com o Dono sem o app, recém-criado) e, em 2 delas, também um Gestor (com o app numa, sem na outra); em 6 delas a carga já marcou dispositivos confiáveis de outros navegadores (1, 2, 1, 5, um do Dono e um do Gestor, e 1 do Dono); 2 operadores do painel "Ativo" com o segredo do app e o acesso do Super Admin.',
     run: async (lot) => {
       noteOwner(lot, 'Empresa do primeiro dispositivo confiável', await owner(lot, 'disp172a', true), ['nenhum dispositivo confiável: marque o navegador no CF-01 e entre de novo no CF-02'], { for: ['CF-01', 'CF-02'] });
       const one = await owner(lot, 'disp172b', true);
       const two = await owner(lot, 'disp172c', true);
       noteOwner(lot, 'Empresa recém-criada', await owner(lot, 'disp172d'), ['nunca marcou dispositivo'], { for: ['CE-01'] });
       noteOwner(lot, 'Empresa do login sem marcar a caixa', await owner(lot, 'disp172e', true), ['nenhum dispositivo confiável'], { for: ['CE-02'] });
+      noteOwner(lot, 'Empresa da senha redefinida', await owner(lot, 'disp172j', true), ['nenhum dispositivo confiável: marque o navegador antes de redefinir a senha'], { for: ['CF-05'] });
+      noteOwner(lot, 'Empresa da verificação aberta antes da senha nova', await owner(lot, 'disp172k', true), ['nenhum dispositivo confiável'], { for: ['CE-07'] });
       const other = await owner(lot, 'disp172f', true);
       const five = await owner(lot, 'disp172g', true);
       const term = await owner(lot, 'disp172h', true);
@@ -540,6 +533,9 @@ export const securitySeeds: FlowSeed[] = [
       noteOwner(lot, 'Empresa dos seis dispositivos', five, [devices(5)], { for: ['CE-04'] });
       noteOwner(lot, 'Empresa do prazo da confiança', term, [`Dono: ${devices(1)}`, `${userLine(termManager, 'perfil Gestor')} · ${devices(1)}`], { for: ['CE-05'] });
       noteOwner(lot, 'Empresa dos dispositivos de cada um', split, [`Dono: ${devices(1)}`, userLine(splitManager, 'perfil Gestor, sem dispositivo')], { for: ['CE-06'] });
+      lot.note('Operador do código aberto antes da senha nova', operatorLine(await activeOperator(lot, 'aberta172')), { for: ['CE-08'] });
+      lot.note('Operador bloqueado durante o login', operatorLine(await activeOperator(lot, 'bloqueia172')), { for: ['CE-09'] });
+      noteSuperAdmin(lot, { for: ['CE-09'] });
     },
   },
   {

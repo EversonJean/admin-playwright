@@ -1,8 +1,8 @@
-import { apiCreateClient } from '../../helpers/api-entities';
+import { apiCreateClient, apiCreateContactIdentity } from '../../helpers/api-entities';
 import { enableFeatureFlagDirect, seedConnectedWhatsappTenantDirect, setTenantSubdomainDirect } from '../../helpers/db-helper';
 import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { apiConversationIdByPhone, receiveInbound, toE164Br } from '../../helpers/whatsapp-flow';
-import { clients, companyAccounts, extraCompanyApi, feature, inboundConversations, LeadTarget, leadsAt, otherCompanyWithData, whatsappChannel } from '../lib/builders';
+import { clients, companyAccounts, extraCompanyApi, feature, inboundConversations, LeadTarget, leadsAt, noteOwnCompany, otherCompanyScreens, otherCompanyWithData, ownClient, ownCompany, whatsappChannel } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
 import { Lot, NotesFor } from '../lib/lot';
 import { noteAccounts, noteActivities, noteClients, noteLeads, noteOtherCompany, notePeopleSheets, noteRoleUsers } from '../lib/notes';
@@ -143,6 +143,40 @@ export const salesSeeds: FlowSeed[] = [
       lot.note(`Cliente ligado ao lead: ${last.name}`, 'o último em ordem alfabética, depois de 100 clientes numerados', { for: ['CF-03'] });
       await noteRoleUsers(lot, { for: [[], [], ['CE-04']] });
       await noteOtherCompany(lot, 'lead', { for: ['CE-05'] });
+    },
+  },
+  {
+    flow: '4.5',
+    summary: '3 fichas de pessoa para digitar, 4 identidades de contato na empresa do lote (uma com WhatsApp, uma sem nenhum ponto de contato e duas ligadas a um cliente cada), um usuário de cada perfil, a outra empresa da massa com uma identidade própria e uma empresa própria sem Leads e sem WhatsApp no plano.',
+    run: async (lot) => {
+      await feature(lot, 'feature_leads');
+      notePeopleSheets(lot, 'identidade nova', 'identidade45', undefined, { for: [['CF-01'], [], []] });
+      const url = (id: string) => `${lot.frontUrl}/app/contacts/${id}`;
+      const usedPhone = randomMobile(lot.rng);
+      const used = await apiCreateContactIdentity(lot.api, { displayName: `Contato com telefone já usado ${lot.id}`, whatsappPhones: [toE164Br(usedPhone)] });
+      lot.note(`Identidade com WhatsApp: ${used.displayName}`, `WhatsApp ${usedPhone} · sem cliente · ${url(used.id)}`, { for: ['CE-01', 'CE-04'] });
+      const bare = await apiCreateContactIdentity(lot.api, { displayName: `Contato sem ponto ${lot.id}`, whatsappPhones: [] });
+      lot.note(`Identidade sem ponto de contato: ${bare.displayName}`, `sem cliente · ${url(bare.id)}`, { for: ['CE-01', 'CE-02'] });
+      for (const [i, tag] of ['desvincular45', 'excluir45'].entries()) {
+        const client = await ownClient(lot, tag);
+        const linked = await apiCreateContactIdentity(lot.api, { displayName: client.name, whatsappPhones: [toE164Br(client.phone)], clientId: client.id });
+        lot.note(`Identidade ligada a cliente: ${client.name}`, `cliente de mesmo nome · WhatsApp ${client.phone} · ${url(linked.id)}`, { for: [['CF-03'], ['CE-03']][i] });
+      }
+      lot.note('Duas identidades da mesma pessoa', 'vêm na massa do FC-06: carregue com "npm run seed -- FC-06" e use a "Identidade sobrevivente 1" e a "Identidade absorvida 1"', { for: ['CF-02'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-04']] });
+      // O `otherCompanyScreens` liga o add-on de leads na outra empresa.
+      const { company } = await otherCompanyScreens(lot);
+      const otherApi = await extraCompanyApi(company);
+      try {
+        const other = await apiCreateContactIdentity(otherApi, { displayName: `Contato da outra empresa ${lot.id}`, whatsappPhones: [toE164Br(randomMobile(lot.rng))] });
+        lot.note(`Identidade de outra empresa: ${company.name}`, `${other.displayName} · ${url(other.id)} · abra logado na empresa do lote`, { for: ['CE-05'] });
+      } finally {
+        await otherApi.dispose();
+      }
+      // O plano do cadastro (`plan_professional`) não traz Leads nem WhatsApp.
+      const { account, api } = await ownCompany(lot, 'semidentidade45');
+      await api.dispose();
+      noteOwnCompany(lot, 'Empresa sem Leads e sem WhatsApp', account, [`endereço: ${lot.frontUrl}/app/contacts`], { for: ['CE-06'] });
     },
   },
 ];

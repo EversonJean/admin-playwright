@@ -1,10 +1,16 @@
+import { createHash } from 'crypto';
+import { unlinkSync } from 'fs';
 import { APIRequestContext } from '@playwright/test';
-import { apiCreateEventCategory, apiSetSettingParameter } from '../../helpers/api-entities';
+import { apiCreateClient, apiCreateEventCategory, apiSetAiFeature, apiSetSettingParameter } from '../../helpers/api-entities';
 import { apiAssignCollaborator, apiCreatePaymentPlan, apiGetPaymentPlan, apiGetPaymentSummary, apiRegisterPayment } from '../../helpers/api-event-flow';
-import { disableFeatureFlagDirect, execSql, expireAddendumLinkDirect, seedUserWithRoleDirect, setEventLocationDirect } from '../../helpers/db-helper';
+import { docxBytes, pdfBytes, pngBytes } from '../../helpers/binary-files';
+import { disableFeatureFlagDirect, enableFeatureFlagDirect, execSql, expireAddendumLinkDirect, seedUserWithRoleDirect, setEventLocationDirect } from '../../helpers/db-helper';
 import { apiCancelEvent } from '../../helpers/event-history';
+import { fakeOpenAi } from '../../helpers/fake-providers';
+import { storedDocumentFile } from '../../helpers/local-storage';
 import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
-import { assertOk, readJson } from '../../helpers/response';
+import { tenantDayPlus } from '../../helpers/rain-plan';
+import { assertOk, readJson, unwrapList } from '../../helpers/response';
 import { apiCreateActiveContractTemplate, loginAsRole, setupAcceptedEvent, setupDraftContract } from '../../helpers/setup-flows';
 import {
   contractTemplateName,
@@ -28,9 +34,9 @@ import {
   SeededAccount,
 } from '../lib/builders';
 import { FlowSeed } from '../lib/flow';
-import { frontLink, Lot, NoteFor, noter, NotesFor, openLot } from '../lib/lot';
+import { frontLink, Lot, lotFile, NoteFor, noter, NotesFor, openLot } from '../lib/lot';
 import { noteCollaborators, noteCompany, noteNamed, noteOtherCompany, notePartners, notePortalUsers, noteRoleUsers } from '../lib/notes';
-import { brDate, dayPlus, randomCnpj, randomMobile, VENUES } from '../lib/random';
+import { brDate, dayPlus, Person, randomCnpj, randomMobile, randomPeople, VENUES } from '../lib/random';
 
 async function noteDraftContracts(lot: Lot, opts?: NotesFor, count = RECORDS_PER_FLOW): Promise<void> {
   const note = noter(lot, opts);
@@ -850,6 +856,115 @@ async function noteContractCompany(
   }
 }
 
+// ───────────────────────────── 9.16 e 9.17 — contrato por arquivo (Etapa 569) ─────────────────────────────
+
+/** Empresa própria com a IA no plano e o recurso ligado na Central de IA. Quem chama descarta a API. */
+async function aiFileCompany(lot: Lot, tag: string, feature: 'ai_contract_import' | 'ai_contract_template_import'): Promise<{ account: SeededAccount; api: APIRequestContext }> {
+  const company = await ownCompany(lot, tag);
+  enableFeatureFlagDirect(company.account.tenantId, 'feature_ai');
+  await apiSetAiFeature(company.api, feature, true);
+  return company;
+}
+
+/**
+ * Contrato assinado fora do sistema, em PDF com texto, e a leitura dele armada
+ * no simulador da IA. O marcador vai numa linha do PDF e é o que o simulador
+ * procura no pedido; a leitura armada vale para um envio. `withDocument: false`
+ * tira o CPF do contrato e da leitura (cliente reconhecido só pelo nome).
+ */
+async function signedPdf(lot: Lot, scenario: string, client: Person, date: string, withDocument = true, flow = '9-16'): Promise<{ file: string; bytes: Buffer; line: string }> {
+  const marker = `contrato${scenario}${lot.id}`;
+  const location = lot.rng.pick(VENUES);
+  const document = withDocument ? client.cpf : null;
+  const bytes = pdfBytes([
+    `CONTRATO DE RECREACAO INFANTIL - codigo ${marker}`,
+    `Contratante: ${client.name}${document ? `, CPF ${document}` : ''}`,
+    `E-mail ${client.email}, celular ${client.phone}`,
+    `Festa em ${brDate(date)}, das 14:00 as 18:00, em ${location}, para 20 criancas.`,
+    'Valor total de R$ 1.500,00, em duas parcelas de R$ 750,00.',
+    `Assinado por ${client.name}.`,
+  ]);
+  await fakeOpenAi.scriptNext(
+    marker,
+    JSON.stringify({
+      client: { name: client.name, document, email: client.email, phone: client.phone },
+      event: { date, endDate: null, startTime: '14:00', endTime: '18:00', location, childrenCount: 20 },
+      financial: { total: '1500.00', installments: [{ dueDate: dayPlus(5), amount: '750.00' }, { dueDate: dayPlus(35), amount: '750.00' }] },
+      signer: { name: client.name, document },
+      confidence: 0.9,
+    }),
+  );
+  const file = lotFile(lot, `${flow}-${scenario}.pdf`, bytes);
+  return { file, bytes, line: `${file} · cliente ${client.name}${document ? `, CPF ${document}` : ', sem CPF no contrato'} · festa em ${brDate(date)}, 14:00 às 18:00 · R$ 1.500,00` };
+}
+
+/** Envia o PDF pela API e espera a leitura terminar (o worker passa a cada 10 s); devolve o id do rascunho. */
+async function importRead(api: APIRequestContext, bytes: Buffer, fileName: string): Promise<string> {
+  const res = await api.post('/api/contracts/imports', {
+    data: { fileBase64: bytes.toString('base64'), fileName, expectedHashSha256: createHash('sha256').update(bytes).digest('hex') },
+  });
+  await assertOk(res, 'POST /api/contracts/imports (massa 9.16)');
+  const { id } = await readJson<{ id: string }>(res);
+  let status = 'Pending';
+  for (let i = 0; i < 90 && status === 'Pending'; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const current = await api.get(`/api/contracts/imports/${id}`);
+    await assertOk(current, 'GET /api/contracts/imports/{id} (massa 9.16)');
+    ({ status } = await readJson<{ status: string }>(current));
+  }
+  if (status !== 'Suggested') throw new Error(`massa 9.16: a leitura de ${fileName} terminou em ${status}`);
+  return id;
+}
+
+/** 9.16 CE-10 — a carga importa um contrato até "Gerar contrato", o que cria o modelo "Contrato importado", e o arquiva. */
+async function archiveImportedTemplate(api: APIRequestContext, importId: string, client: Person, date: string): Promise<void> {
+  const step = async (name: string, data?: object) => assertOk(await api.post(`/api/contracts/imports/${importId}/${name}`, { data }), `POST /api/contracts/imports/{id}/${name} (massa 9.16)`);
+  await step('client', { clientId: null, type: 'PF', name: client.name, document: client.cpf, email: client.email, phone: client.phone });
+  await step('event', { eventDate: date, startTime: '14:00', endTime: '18:00', endDate: null, location: 'Salão da massa', childrenCount: 20, totalAmount: 1500 });
+  await step('contract');
+  const templates = await unwrapList<{ id: string; name: string }>(await api.get('/api/contract-templates'));
+  const imported = templates.find((t) => t.name === 'Contrato importado');
+  if (!imported) throw new Error('massa 9.16: a importação não criou o modelo "Contrato importado"');
+  await assertOk(await api.post(`/api/contract-templates/${imported.id}/archive`), 'arquivar o modelo "Contrato importado" (massa 9.16)');
+}
+
+/** Resposta da IA fora do formato: o back pede de novo uma vez, então ela é armada para as duas tentativas. */
+const NOT_JSON = 'Desculpe, nao consegui responder.';
+
+/**
+ * 9.17 — contrato em Word com 3 cláusulas e as respostas da IA armadas: uma
+ * para separar as cláusulas, uma para reescrever cada uma. [ALERTA] O arquivo
+ * inteiro vai no pedido que separa, com o texto das cláusulas dentro: o
+ * marcador do ARQUIVO se arma antes dos delas, porque o simulador usa a
+ * primeira resposta armada que casa. `failSecond`: a IA falha na segunda, e a
+ * resposta certa fica armada para o "Tentar de novo".
+ */
+async function templateDocx(lot: Lot, scenario: string, failSecond = false): Promise<string> {
+  const marker = `modelo${scenario}${lot.id}`;
+  const clausesOfFile = [
+    { title: 'Do objeto', text: 'Recreação infantil na festa do contratante, com a equipe combinada.', variable: 'cliente.nome' },
+    { title: 'Do pagamento', text: 'O contratante paga metade na assinatura e metade na semana da festa.', variable: 'evento.data' },
+    { title: 'Do cancelamento', text: 'O cancelamento a menos de sete dias da festa retém o sinal.', variable: 'cliente.nome' },
+  ].map((c, i) => ({ ...c, code: `clausula${i + 1}${scenario}${lot.id}`, n: i + 1 }));
+  const rawText = (c: (typeof clausesOfFile)[number]) => `${c.text} (item ${c.code})`;
+  await fakeOpenAi.scriptNext(
+    marker,
+    JSON.stringify({
+      header: null,
+      footer: null,
+      layoutHint: { fontFamily: 'serif', hasLogo: false, columns: 1 },
+      clauses: clausesOfFile.map((c) => ({ title: c.title, rawText: rawText(c), suggestedCategory: 'Geral', suggestedApplicability: ['ClientIndividual'] })),
+    }),
+  );
+  for (const c of clausesOfFile) {
+    if (failSecond && c.n === 2) await fakeOpenAi.scriptNext(c.code, NOT_JSON, 2);
+    const bodyHtml = `<p>${c.text} <span class="var-pill" data-var="${c.variable}">{${c.variable}}</span></p>`;
+    await fakeOpenAi.scriptNext(c.code, JSON.stringify({ bodyHtml, bodyPlain: c.text, suggestedTitle: c.title, suggestedCategory: 'Geral' }));
+  }
+  const text = `CONTRATO DE PRESTAÇÃO DE SERVIÇOS, código ${marker}. ${clausesOfFile.map((c) => `CLÁUSULA ${c.n} - ${c.title.toUpperCase()}: ${rawText(c)}`).join(' ')}`;
+  return lotFile(lot, `9-17-${scenario}.docx`, docxBytes(text));
+}
+
 export const contractSeeds: FlowSeed[] = [
   {
     flow: '9.1',
@@ -1010,6 +1125,101 @@ export const contractSeeds: FlowSeed[] = [
       await noteAddendumSignatures(lot, { for: [['CF-01', 'CE-01'], ['CF-02', 'CF-03', 'CE-04', 'CE-08'], ['CE-07'], ['CE-03'], [], ['CE-02'], ['CE-05']] });
       await noteRoleUsers(lot, { for: [[], ['CE-08'], []] });
       await noteOtherCompany(lot, undefined, { for: ['CE-09'] });
+    },
+  },
+  {
+    flow: '9.16',
+    summary: 'Uma empresa própria com a importação de contrato por IA ligada, um Gestor, um cliente já cadastrado com CPF e um sem documento; 8 contratos assinados em PDF para enviar, cada um com a leitura da IA já preparada (um deles já enviado, com o arquivo apagado do armazenamento), 1 PDF sem texto, 1 imagem renomeada para .pdf, 1 arquivo que não é PDF e 1 PDF de 26 MB; uma empresa própria com o modelo "Contrato importado" arquivado e um PDF; e uma empresa sem IA no plano.',
+    run: async (lot) => {
+      const people = randomPeople(lot.rng, lot.id, 10, 'imp916');
+      const { account, api } = await aiFileCompany(lot, 'importa916', 'ai_contract_import');
+      try {
+        const manager = seedUserWithRoleDirect({ tenantId: account.tenantId, role: 'Manager', emailPrefix: `gestor916.${lot.id}` });
+        noteOwnCompany(lot, 'Empresa para importar contratos', account, ['"Importar contrato assinado" ligado na Central de IA', 'todos os PDFs abaixo são para enviar nela, uma vez cada um'], {
+          for: ['CF-01', 'CF-02', 'CF-03', 'CF-04', 'CE-01', 'CE-02', 'CE-03', 'CE-06', 'CE-07', 'CE-08', 'CE-09', 'CE-11', 'CE-12'],
+        });
+        lot.note('Gestor da empresa dos contratos', `Login: ${manager.email} · Senha: ${manager.password}`, { for: ['CE-05'] });
+
+        const past = await signedPdf(lot, 'passada', people[0]!, tenantDayPlus(-30));
+        lot.note('PDF de cliente novo, festa já passada', past.line, { for: ['CF-01'] });
+        const known = people[1]!;
+        await apiCreateClient(api, { name: known.name, email: known.email, phone: known.phone, document: known.cpf });
+        lot.note('PDF de cliente já cadastrado, festa futura', `${(await signedPdf(lot, 'cadastrado', known, dayPlus(60))).line} · o cliente já está no cadastro com o mesmo CPF`, { for: ['CF-03'] });
+        lot.note('PDF para descartar', (await signedPdf(lot, 'descarte', people[2]!, dayPlus(63))).line, { for: ['CF-04'] });
+        const noDocument = people[3]!;
+        await apiCreateClient(api, { name: noDocument.name, email: noDocument.email, phone: noDocument.phone, document: '' });
+        lot.note('PDF de cliente cadastrado sem documento', `${(await signedPdf(lot, 'semdocumento', noDocument, dayPlus(66), false)).line} · o cliente está no cadastro sem CPF · CPF para completar o cadastro: ${noDocument.cpf}`, { for: ['CE-01'] });
+        lot.note('PDF para os dados do cliente e do valor', `${(await signedPdf(lot, 'dados', people[4]!, dayPlus(69))).line} · CNPJ para digitar: ${randomCnpj(lot.rng)}`, { for: ['CE-08', 'CE-09'] });
+        lot.note('PDF para as datas erradas', (await signedPdf(lot, 'datas', people[5]!, dayPlus(72))).line, { for: ['CE-11', 'CE-12'] });
+        lot.note('PDF para as duas abas', (await signedPdf(lot, 'abas', people[6]!, dayPlus(75))).line, { for: ['CE-03'] });
+
+        // CE-02: o rascunho já lido fica vivo e quem testa o retoma reenviando o mesmo PDF; o arquivo guardado some.
+        const lost = await signedPdf(lot, 'sumiu', people[7]!, dayPlus(78));
+        const lostId = await importRead(api, lost.bytes, 'contrato-sumiu.pdf');
+        const stored = storedDocumentFile(`${account.tenantId}/contract-imports/${lostId}.pdf`);
+        if (!stored) throw new Error('massa 9.16: o PDF enviado não está no armazenamento local');
+        unlinkSync(stored);
+        lot.note('PDF já enviado, com o arquivo apagado do armazenamento', `${lost.line} · reenviar o mesmo PDF retoma a importação, já lida`, { for: ['CE-02'] });
+      } finally {
+        await api.dispose();
+      }
+      lot.note('PDF sem texto (escaneado)', lotFile(lot, '9-16-sem-texto.pdf', pdfBytes([])), { for: ['CF-02'] });
+      lot.note('Imagem renomeada para .pdf', lotFile(lot, '9-16-imagem.pdf', pngBytes()), { for: ['CE-07'] });
+      lot.note('Arquivo que não é PDF', lotFile(lot, '9-16-nao-e-pdf.txt', 'Este arquivo não é um PDF.'), { for: ['CE-06'] });
+      const small = pdfBytes([]);
+      lot.note('PDF de 26 MB', lotFile(lot, '9-16-26mb.pdf', Buffer.concat([small, Buffer.alloc(26 * 1024 * 1024 - small.length, 0x20)])), { for: ['CE-06'] });
+
+      const archived = await aiFileCompany(lot, 'arquivado916', 'ai_contract_import');
+      try {
+        const first = await signedPdf(lot, 'primeiro', people[8]!, dayPlus(80));
+        await archiveImportedTemplate(archived.api, await importRead(archived.api, first.bytes, 'contrato-primeiro.pdf'), people[8]!, dayPlus(80));
+        const next = await signedPdf(lot, 'arquivado', people[9]!, dayPlus(84));
+        noteOwnCompany(lot, 'Empresa com o modelo arquivado', archived.account, ['"Contrato importado" arquivado em Modelos → Contrato', `PDF para enviar nela: ${next.line}`], { for: ['CE-10'] });
+      } finally {
+        await archived.api.dispose();
+      }
+      await noteContractCompany(lot, 'semia916', 'Empresa sem IA no plano', 'empty', { for: ['CE-04'] });
+    },
+  },
+  {
+    flow: '9.18',
+    summary: 'Uma empresa própria com a importação de contrato por IA ligada e 5 contratos assinados em PDF para enviar, cada um com a leitura da IA já preparada, um por cenário.',
+    run: async (lot) => {
+      const people = randomPeople(lot.rng, lot.id, 6, 'ret918');
+      const { account, api } = await aiFileCompany(lot, 'retoma918', 'ai_contract_import');
+      await api.dispose();
+      noteOwnCompany(lot, 'Empresa para retomar importações', account, ['"Importar contrato assinado" ligado na Central de IA', 'todos os PDFs abaixo são para enviar nela'], {
+        for: ['CF-01', 'CF-02', 'CF-03', 'CE-01', 'CE-02', 'CE-03'],
+      });
+      const other = people[5]!;
+      const pdf = async (scenario: string, i: number) => (await signedPdf(lot, scenario, people[i]!, dayPlus(60 + 3 * i), true, '9-18')).line;
+      lot.note('PDF para corrigir o evento', `${await pdf('corrigir', 0)} · outro cliente para digitar: ${other.name}, CPF ${other.cpf}`, { for: ['CF-01', 'CE-01'] });
+      lot.note('PDF para retomar do evento', await pdf('retomar', 1), { for: ['CF-02'] });
+      lot.note('PDF para retomar do contrato', await pdf('contrato', 2), { for: ['CF-03'] });
+      lot.note('PDF para o evento em duas abas', await pdf('duasabas', 3), { for: ['CE-02'] });
+      lot.note('PDF para o evento que não carrega', await pdf('carregar', 4), { for: ['CE-03'] });
+    },
+  },
+  {
+    flow: '9.17',
+    summary: 'Uma empresa própria com a criação de modelo por arquivo ligada na Central de IA e um Gestor; 5 contratos em Word com 3 cláusulas cada, para enviar, com as respostas da IA já preparadas (em dois deles a IA falha na segunda cláusula e acerta quando se pede de novo); 1 PDF sem texto, 1 arquivo .doc e 1 arquivo de 11 MB.',
+    run: async (lot) => {
+      const { account, api } = await aiFileCompany(lot, 'modelo917', 'ai_contract_template_import');
+      await api.dispose();
+      const manager = seedUserWithRoleDirect({ tenantId: account.tenantId, role: 'Manager', emailPrefix: `gestor917.${lot.id}` });
+      noteOwnCompany(lot, 'Empresa para criar modelo por arquivo', account, ['"Criar modelo a partir do seu contrato" ligado na Central de IA', 'cada arquivo abaixo é para enviar nela, uma vez'], {
+        for: ['CF-01', 'CF-02', 'CF-03', 'CE-01', 'CE-02', 'CE-03', 'CE-06'],
+      });
+      lot.note('Gestor da empresa do modelo por arquivo', `Login: ${manager.email} · Senha: ${manager.password}`, { for: ['CE-04'] });
+      const three = 'cláusulas "Do objeto", "Do pagamento" e "Do cancelamento"';
+      lot.note('Contrato em Word para criar o modelo', `${await templateDocx(lot, 'criar')} · ${three}`, { for: ['CF-01'] });
+      lot.note('Contrato em Word para descartar', `${await templateDocx(lot, 'descartar')} · ${three}`, { for: ['CF-02'] });
+      lot.note('Contrato em Word com uma cláusula para refazer', `${await templateDocx(lot, 'refazer', true)} · ${three} · a IA falha em "Do pagamento" e acerta no "Tentar de novo"`, { for: ['CF-03'] });
+      lot.note('Contrato em Word para desmarcar tudo', `${await templateDocx(lot, 'desmarcar')} · ${three}`, { for: ['CE-01'] });
+      lot.note('Contrato em Word com uma cláusula que falha', `${await templateDocx(lot, 'falha', true)} · ${three} · a IA falha em "Do pagamento"`, { for: ['CE-02'] });
+      lot.note('PDF sem texto (digitalizado)', lotFile(lot, '9-17-sem-texto.pdf', pdfBytes([])), { for: ['CE-06'] });
+      lot.note('Arquivo .doc', lotFile(lot, '9-17-antigo.doc', 'Contrato no formato antigo do Word.'), { for: ['CE-03'] });
+      lot.note('Arquivo de 11 MB', lotFile(lot, '9-17-11mb.txt', Buffer.alloc(11 * 1024 * 1024, 0x20)), { for: ['CE-03'] });
     },
   },
 ];

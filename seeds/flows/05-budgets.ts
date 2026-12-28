@@ -15,6 +15,7 @@ import {
   noteBudgets,
   noteBudgetStates,
   noteEvents,
+  noteOwnCompany,
   otherCompanyWithData,
   RECORDS_PER_FLOW,
   SeededAccount,
@@ -26,7 +27,7 @@ import { FlowSeed } from '../lib/flow';
 import { frontLink, Lot } from '../lib/lot';
 import { noteAccounts, noteActivities, noteClients, noteLeads, noteNamed, noteOtherCompany, notePackages, noteRoleUsers } from '../lib/notes';
 import { ACTIVITY_NAMES, brDate, dayPlus, PACKAGE_NAMES, randomCpf, randomMobile, randomPeople, VENUES } from '../lib/random';
-import { apiCreateActivity, apiCreateClient, apiCreatePackage } from '../../helpers/api-entities';
+import { apiCreateActivity, apiCreateBudgetTemplate, apiCreateClient, apiCreatePackage } from '../../helpers/api-entities';
 import { apiCreateBudget, apiSendBudget } from '../../helpers/api-event-flow';
 import { enableFeatureFlagDirect } from '../../helpers/db-helper';
 import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
@@ -342,6 +343,49 @@ export const budgetSeeds: FlowSeed[] = [
       // O CF-04 envia o do meio do segundo trio e confere a ordem dos três.
       noteBudgets(lot, 'rascunho (envio)', sending.budgets, { for: [['CF-04'], ['CF-04'], ['CF-04']] });
       await noteOtherCompany(lot, undefined, { for: ['CE-01'] });
+    },
+  },
+  {
+    flow: '5.17',
+    summary: '4 empresas próprias: uma com 4 modelos de orçamento (um deles o padrão), uma com um modelo padrão e um orçamento em rascunho, uma com o modelo padrão citando uma variável que não existe e um orçamento em rascunho, e uma com um orçamento em rascunho e nenhum modelo; na empresa do lote, um modelo e um usuário de cada perfil.',
+    run: async (lot) => {
+      const list = `${lot.frontUrl}/app/budget-templates/list`;
+      const templates = await companyAccounts(lot, 'modelos517', 1, { confirmed: true, onboarded: true });
+      const templatesApi = await extraCompanyApi(templates[0]!);
+      try {
+        noteOwnCompany(lot, 'Empresa dos modelos', templates[0]!, [`lista: ${list}`], { for: ['CF-01', 'CF-02', 'CF-04', 'CE-01', 'CE-02', 'CE-04'] });
+        const names = ['Resumo curto', 'Resumo completo', 'Resumo antigo', 'Resumo repetido'];
+        for (const [i, name] of names.entries()) {
+          await apiCreateBudgetTemplate(templatesApi, { name, body: `${name}: olá, {{cliente.nome}}! O total da sua festa é {{valor.total}}.`, isDefault: i === 0 });
+          lot.note(`Modelo de orçamento: ${name}`, i === 0 ? 'é o padrão' : 'não é o padrão', { for: [['CF-02'], ['CF-02'], ['CF-04'], ['CE-01']][i] });
+        }
+      } finally {
+        await templatesApi.dispose();
+      }
+
+      // O modelo padrão é um só por empresa: cada estado dele tem a própria.
+      const ready = await companyWithDraft(lot, 'resumo517');
+      const readyApi = await extraCompanyApi(ready);
+      await apiCreateBudgetTemplate(readyApi, {
+        name: 'Resumo da festa', body: 'Olá, {{cliente.nome}}! Sua festa em {{evento.data}} ficou em {{valor.total}}. Podemos confirmar?', isDefault: true,
+      }).finally(() => readyApi.dispose());
+      noteOwnCompany(lot, 'Empresa com o modelo padrão', ready, ['modelo padrão "Resumo da festa": "Olá, <cliente>! Sua festa em <data> ficou em <total>. Podemos confirmar?"', `orçamento em rascunho: ${ready.budgetUrl}`], { for: ['CF-03'] });
+
+      const broken = await companyWithDraft(lot, 'variavel517');
+      const brokenApi = await extraCompanyApi(broken);
+      const template = await apiCreateBudgetTemplate(brokenApi, {
+        name: 'Resumo com apelido', body: 'Oi, {{cliente.apelido}}! O total da festa é {{valor.total}}.', isDefault: true,
+      }).finally(() => brokenApi.dispose());
+      noteOwnCompany(lot, 'Empresa com a variável que não existe', broken, ['modelo padrão "Resumo com apelido", com {{cliente.apelido}}', `orçamento em rascunho: ${broken.budgetUrl}`], { for: ['CE-05'] });
+      lot.note('Modelo de outra empresa', `"Resumo com apelido" · ${lot.frontUrl}/app/budget-templates/${template.id} · abra logado na Empresa dos modelos`, { for: ['CE-04'] });
+
+      const none = await companyWithDraft(lot, 'semmodelo517');
+      noteOwnCompany(lot, 'Empresa sem modelo', none, ['nenhum modelo de orçamento cadastrado', `orçamento em rascunho: ${none.budgetUrl}`], { for: ['CE-06'] });
+
+      const lotTemplate = `Resumo da empresa ${lot.id}`;
+      await apiCreateBudgetTemplate(lot.api, { name: lotTemplate, body: 'Olá, {{cliente.nome}}! O total é {{valor.total}}.' });
+      lot.note(`Modelo da empresa do lote: ${lotTemplate}`, `não é o padrão · ${list}`, { for: ['CE-03', 'CE-07'] });
+      await noteRoleUsers(lot, { for: [[], ['CE-03'], ['CE-07']] });
     },
   },
 ];

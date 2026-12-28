@@ -42,12 +42,13 @@ async function noteSignedEvents(lot: Lot, opts?: NotesFor): Promise<void> {
 }
 
 /** Como a agenda externa da empresa própria fica no fim da carga. */
-type CalendarState = 'none' | 'connected' | 'revoked' | 'deleted' | 'restored';
+type CalendarState = 'none' | 'connected' | 'revoked' | 'revokedUnnoticed' | 'deleted' | 'restored';
 
 const STATE_NOTE: Record<CalendarState, (google: string) => string> = {
   none: () => 'sem agenda externa conectada',
   connected: (g) => `agenda do Google conectada pelo Dono (conta ${g}), com as festas espelhadas`,
   revoked: (g) => `agenda do Google conectada (conta ${g}) e o acesso retirado na conta do Google depois; o chip fica vermelho em instantes`,
+  revokedUnnoticed: (g) => `agenda do Google conectada (conta ${g}), com as festas espelhadas, e o acesso retirado na conta do Google depois do último envio, sem o sistema ter descoberto: a primeira sincronização descobre`,
   deleted: (g) => `agenda do Google conectada (conta ${g}) e a agenda "Recreativo — Eventos" apagada na conta do Google depois; o chip fica vermelho em instantes`,
   restored: (g) =>
     `agenda do Google conectada (conta ${g}); numa mudança de festa o Google respondeu que a agenda "Recreativo — Eventos" não existia, e a agenda já está de volta na conta: a central ainda a mostra como apagada`,
@@ -60,7 +61,7 @@ const STATE_NOTE: Record<CalendarState, (google: string) => string> = {
  * conexão ou os padrões ganha a sua. `events` festas aceitas futuras; `state`
  * como a agenda fica (conectada pelo simulador do Google na stack de e2e, com o
  * acesso retirado ou a agenda apagada depois e uma festa nova ou mudada para o
- * back descobrir); `budget` um orçamento enviado; `roles` os
+ * back descobrir; em `revokedUnnoticed`, sem mudança depois); `budget` um orçamento enviado; `roles` os
  * logins de Gerente e Financeiro; `admin` o de Administrador; `block` um bloqueio
  * de agenda; `packageAndPartner` uma festa com pacote e uma vendida via
  * parceiro. Uma anotação por empresa.
@@ -192,6 +193,14 @@ async function noteCalendarCompany(
         parts.push(opts.googleDown === 'always' ? 'o Google desta conta fica fora do ar (responde erro) até a stack reiniciar' : `o Google desta conta responde erro nas próximas ${opts.googleDown} chamadas e depois volta`);
       }
       if (opts.state === 'revoked') await fakeGoogleCalendar.revokeAccount(connected.sub);
+      if (opts.state === 'revokedUnnoticed') {
+        // Etapa 457 (8.3 CE-05) - tudo espelhado e nenhuma mudança depois do corte: quem o descobre é o
+        // "Sincronizar" do cenário, que termina em "Falhou". Com o Google só fora do ar ele não falha:
+        // fica "Em andamento" enquanto o Outbox tenta de novo.
+        for (const id of eventIds) await waitForGoogleEvent(connected.sub, id, (ev) => ev?.status === 'confirmed', { description: `festa ${id} espelhada (massa)` });
+        await waitForGoogleSyncIdle(api, { description: `sem sincronização ativa (massa ${tag})` });
+        await fakeGoogleCalendar.revokeAccount(connected.sub);
+      }
       if (opts.state === 'deleted') await fakeGoogleCalendar.deleteCalendarByHand(connected.calendarId);
       if (opts.state === 'restored') {
         // Etapa 566 (8.4 CE-04) - como o calendarGoneAndDetect do spec 8.4 E12: o Google desta
@@ -270,7 +279,7 @@ export const calendarSeeds: FlowSeed[] = [
   },
   {
     flow: '8.3',
-    summary: '6 empresas próprias, cada uma com 3 festas aceitas futuras e a agenda do Google conectada e espelhada, uma por cenário de sincronização: uma com um evento apagado e um "Dentista" criado à mão na agenda do Google; uma com os logins de Gerente e Financeiro e o Google da conta fora do ar; uma com o Google da conta respondendo erro nas 3 chamadas seguintes; uma com 2 festas com falha no envio e o Google da conta respondendo erro nas 2 chamadas seguintes; uma só com o Google da conta fora do ar; e uma sem nada a mais, para comparar.',
+    summary: '6 empresas próprias, cada uma com 3 festas aceitas futuras e a agenda do Google conectada e espelhada, uma por cenário de sincronização: uma com um evento apagado e um "Dentista" criado à mão na agenda do Google; uma com os logins de Gerente e Financeiro e o Google da conta fora do ar; uma com o Google da conta respondendo erro nas 3 chamadas seguintes; uma com 2 festas com falha no envio e o Google da conta respondendo erro nas 2 chamadas seguintes; uma com o acesso retirado na conta do Google depois do último envio, sem o sistema ter descoberto; e uma sem nada a mais, para comparar.',
     run: async (lot) => {
       await noteCalendarCompany(lot, 'ag83a', 'Empresa para sincronizar', { state: 'connected', handEdits: true }, { for: ['CF-01'] });
       // Etapa 566 - o CF-02 (reconciliação diária) é "Prepare à mão": a stack de e2e desliga o worker
@@ -284,7 +293,7 @@ export const calendarSeeds: FlowSeed[] = [
       // para o CE-02 pedir de novo dentro dos 5 minutos.
       await noteCalendarCompany(lot, 'ag83d', 'Empresa das duas abas', { state: 'connected', googleDown: 3 }, { for: ['CE-01', 'CE-02'] });
       await noteCalendarCompany(lot, 'ag83e', 'Empresa da sincronização com falhas', { state: 'connected', failures: 2, googleDown: 2 }, { for: ['CE-03', 'CE-06'] });
-      await noteCalendarCompany(lot, 'ag83f', 'Empresa da sincronização que falha', { state: 'connected', googleDown: 'always' }, { for: ['CE-05'] });
+      await noteCalendarCompany(lot, 'ag83f', 'Empresa da sincronização que falha', { state: 'revokedUnnoticed' }, { for: ['CE-05'] });
       await noteCalendarCompany(lot, 'ag83g', 'Segunda empresa conectada', { state: 'connected' }, { for: ['CE-06'] });
     },
   },

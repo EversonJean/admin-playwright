@@ -1,7 +1,7 @@
 import { APIRequestContext } from '@playwright/test';
 
 import { createApiContext, createBearerApiContext, loginViaApi } from '../../helpers/api-client';
-import { apiCreateActivity, apiCreateClient, apiCreateEventCategory, apiCreateProduct, apiSetAiFeature } from '../../helpers/api-entities';
+import { apiCreateActivity, apiCreateClient, apiCreateEventCategory, apiCreateProduct, apiSetAiFeature, apiSetSettingParameter } from '../../helpers/api-entities';
 import {
   apiAssignCollaborator,
   apiCompleteEvent,
@@ -25,6 +25,7 @@ import {
   completeEventInThePastDirect,
   disableFeatureFlagDirect,
   enableFeatureFlagDirect,
+  enableTicketingGatewayDirect,
   expireCollaboratorConfirmationDeadlineDirect,
   fillCheckoutItemsDirect,
   seedCheckoutAiSuggestionsDirect,
@@ -85,6 +86,7 @@ import {
   publicEvents,
   reservedRentals,
   roleUsers,
+  SeededAccount,
   SeededEvent,
   sentBudgets,
   SIGNUP_PLAN_CODE,
@@ -642,6 +644,94 @@ function mondays(lot: Lot, fromDay: number): string[] {
 /** `DayOfWeek` do back pelo `getUTCDay()` (0 = domingo), para a recorrência da série. */
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 
+/** `yyyy-MM-dd`, `weeks` semanas depois. */
+function weeksAfter(date: string, weeks: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + weeks * 7 * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Primeira data de uma série semanal de 4, longe das datas dos outros fluxos;
+ * as 3 semanas seguintes ficam marcadas como usadas para nenhuma outra festa do
+ * lote cair no mesmo dia.
+ */
+function weeklyAnchor(lot: Lot, firstDay: number): { anchor: string; weekday: (typeof WEEKDAY_NAMES)[number] } {
+  const anchor = lot.freeDay(dayPlus(firstDay + lot.rng.int(0, 6)));
+  for (const week of [1, 2, 3]) lot.freeDay(weeksAfter(anchor, week));
+  return { anchor, weekday: WEEKDAY_NAMES[new Date(`${anchor}T12:00:00Z`).getUTCDay()]! };
+}
+
+/** Série semanal de 4 festas aceita pelo cliente (6.12 e 6.30): a frase da nota e a primeira festa. */
+async function weeklySeries(lot: Lot, client: Named, activity: Named, firstDay: number): Promise<{ line: string; eventId: string }> {
+  const { anchor, weekday } = weeklyAnchor(lot, firstDay);
+  const { eventId } = await setupAcceptedEvent(lot.api, {
+    clientId: client.id,
+    activityIds: [activity.id],
+    budget: { eventDate: anchor, startTime: '15:00', endTime: '19:00', childrenCount: 15, recurrence: { daysOfWeek: [weekday], occurrenceCount: 4 } },
+  });
+  return { line: `Cliente ${client.name} · 4 festas, uma por semana, a partir de ${brDate(anchor)} · 15:00 às 19:00 · atividade ${activity.name}`, eventId };
+}
+
+function seriesUrl(lot: Lot, seriesId: string): string {
+  return `${lot.frontUrl}/app/events/series/${seriesId}`;
+}
+
+/** Etapa 569 (6.30) — a série semanal com o endereço do detalhe dela. */
+async function weeklySeriesWithUrl(lot: Lot, index: number, firstDay: number): Promise<string> {
+  const [cs, acts] = [await clients(lot), await activities(lot)];
+  const { line, eventId } = await weeklySeries(lot, cs[index % cs.length]!, acts[index % acts.length]!, firstDay);
+  const res = await lot.api.get(`/api/events/${eventId}`);
+  await assertOk(res, 'GET /api/events/{id} (massa 6.30)');
+  return `${line} · ${seriesUrl(lot, (await readJson<{ seriesId: string }>(res)).seriesId)}`;
+}
+
+/** Etapa 569 (6.30 CF-01) — série da agenda, sem orçamento: 4 compromissos externos semanais. */
+async function agendaSeries(lot: Lot, firstDay: number): Promise<string> {
+  const { anchor, weekday } = weeklyAnchor(lot, firstDay);
+  const location = lot.rng.pick(VENUES);
+  const res = await lot.api.post('/api/events/operational/recurrence', {
+    data: {
+      event: { kind: 'ExternalCommitment', eventDate: anchor, startTime: '09:00', endTime: '12:00', location, clientId: null, childrenCount: 10 },
+      recurrence: { daysOfWeek: [weekday], occurrenceCount: 4 },
+      selectedDates: [0, 1, 2, 3].map((week) => weeksAfter(anchor, week)),
+    },
+  });
+  await assertOk(res, 'POST /api/events/operational/recurrence (massa 6.30)');
+  return `4 compromissos externos, um por semana, a partir de ${brDate(anchor)} · 09:00 às 12:00 · ${location} · ${seriesUrl(lot, (await readJson<{ seriesId: string }>(res)).seriesId)}`;
+}
+
+/**
+ * Etapa 569 (6.31) — empresa própria com a venda de ingressos, um evento, o
+ * lote de ingresso, o link de venda e um pedido Pix à espera do pagamento (a
+ * página que mostra ou não o "Pagar com cartão"). `gateway`: sem credencial,
+ * com uma chave inventada salva (sem teste) ou com o cartão ativo; o teste de
+ * conexão chama o Asaas de verdade, então o ativo vai por SQL.
+ */
+async function cardCompany(lot: Lot, tag: string, gateway: 'none' | 'saved' | 'active'): Promise<{ account: SeededAccount; parts: string[] }> {
+  const { account, api } = await ownCompany(lot, tag);
+  const anon = await createApiContext();
+  try {
+    enableFeatureFlagDirect(account.tenantId, 'feature_ticketing');
+    await apiSetSettingParameter(api, 'TICKETING_PIX_KEY', account.email);
+    const title = `Festa na praça ${lot.id}`;
+    const date = dayPlus(50);
+    const event = await apiCreatePublicEvent(api, { title, eventDate: date });
+    const type = await apiCreateTicketType(api, event.id, { name: 'Pulseira criança', price: 40 });
+    const link = await apiCreateTicketSaleLink(api, event.id);
+    const order = await apiCreatePublicTicketOrder(anon, link.token, type.id, { intent: 'PixNow', responsibleName: `Comprador do cartão ${lot.id}` });
+    if (gateway !== 'none') {
+      await assertOk(
+        await api.put('/api/ticketing/gateway', { data: { kind: 'Asaas', apiKey: 'fake-asaas-key-e2e', webhookSecret: 'fake-webhook-secret-e2e', isSandbox: true } }),
+        'PUT /api/ticketing/gateway (massa 6.31)',
+      );
+    }
+    if (gateway === 'active') enableTicketingGatewayDirect(account.tenantId);
+    return { account, parts: [`evento "${title}" em ${brDate(date)}, com a venda aberta`, `página do pedido pendente (Pix): ${frontLink(lot, link.url)}?order=${order.statusToken}`] };
+  } finally {
+    await anon.dispose();
+    await api.dispose();
+  }
+}
+
 export const eventSeeds: FlowSeed[] = [
   {
     flow: '6.1',
@@ -971,21 +1061,8 @@ export const eventSeeds: FlowSeed[] = [
       // Série semanal: o "Editar e replicar" só aparece em festa de série. Etapa 566:
       // uma série para o CF-03 e outra para o CF-06, que mexem cada um na sua.
       const [client, activity] = [(await clients(lot))[0]!, (await activities(lot))[0]!];
-      const weeklySeries = async (firstDay: number): Promise<string> => {
-        // Longe das datas dos outros fluxos; as 3 semanas seguintes ficam marcadas
-        // como usadas para nenhuma outra festa do lote cair no mesmo dia.
-        const anchor = lot.freeDay(dayPlus(firstDay + lot.rng.int(0, 6)));
-        for (const week of [1, 2, 3]) lot.freeDay(new Date(Date.parse(`${anchor}T00:00:00Z`) + week * 7 * 86_400_000).toISOString().slice(0, 10));
-        const weekday = WEEKDAY_NAMES[new Date(`${anchor}T12:00:00Z`).getUTCDay()]!;
-        await setupAcceptedEvent(lot.api, {
-          clientId: client.id,
-          activityIds: [activity.id],
-          budget: { eventDate: anchor, startTime: '15:00', endTime: '19:00', childrenCount: 15, recurrence: { daysOfWeek: [weekday], occurrenceCount: 4 } },
-        });
-        return `Cliente ${client.name} · 4 festas, uma por semana, a partir de ${brDate(anchor)} · 15:00 às 19:00 · atividade ${activity.name}`;
-      };
-      lot.note('Série semanal 1 (aceita pelo cliente)', await weeklySeries(120), { for: ['CF-03'] });
-      lot.note('Série semanal 2 (aceita pelo cliente)', await weeklySeries(150), { for: ['CF-06'] });
+      lot.note('Série semanal 1 (aceita pelo cliente)', (await weeklySeries(lot, client, activity, 120)).line, { for: ['CF-03'] });
+      lot.note('Série semanal 2 (aceita pelo cliente)', (await weeklySeries(lot, client, activity, 150)).line, { for: ['CF-06'] });
 
       // CF-05: festa de hoje com um líder próprio confirmado e com Portal (como no 6.16); CE-02: festa em andamento.
       const [own] = await ownCollaborators(lot, 'historico612', [{ portal: true }]);
@@ -1702,6 +1779,44 @@ export const eventSeeds: FlowSeed[] = [
       lot.note('Festa 2 (concluída, com 23 presentes)', `${marginLine(lot, done)} · líder ${leader!.name} · concluída pela carga`, { for: ['CE-02', 'CE-04'] });
       await noteRoleUsers(lot, { for: [[], [], ['CF-01', 'CE-01']] });
       await noteOtherCompany(lot, undefined, { for: ['CE-03', 'CE-04'] });
+    },
+  },
+  {
+    flow: '6.30',
+    summary: '7 séries semanais de 4 festas aceitas pelo cliente, sem contrato, uma para cada mudança (cancelar datas, encerrar, replicar e as recusas), 1 série da agenda de 4 compromissos externos, sem orçamento, os logins de Administrador, Gestor e Financeiro e uma empresa própria com uma série, para abrir o endereço dela.',
+    run: async (lot) => {
+      lot.note('Série da agenda (sem orçamento)', await agendaSeries(lot, 200), { for: ['CF-01'] });
+      for (let i = 0; i < 7; i++) {
+        lot.note(`Série de orçamento ${i + 1}`, await weeklySeriesWithUrl(lot, i, 210 + i * 7), {
+          for: [['CF-02'], ['CF-03'], ['CF-04', 'CE-03'], ['CE-01'], ['CE-02', 'CE-10'], ['CE-04', 'CE-05'], ['CE-07', 'CE-09']][i],
+        });
+      }
+      await noteRoleUsers(lot, { for: [[], [], ['CE-07']] });
+      const other = await inOwnCompany(lot, 'd2', (own) => weeklySeriesWithUrl(own, 0, 60));
+      lot.note(`Empresa com uma série própria: ${other.company.name}`, `${ownerLogin(other.company)} · ${other.result}`, { for: ['CE-08'] });
+    },
+  },
+  {
+    flow: '6.31',
+    summary: '4 empresas próprias com a venda de ingressos, um evento público com o link de venda e um pedido Pix à espera do pagamento: uma sem credencial do cartão, uma com uma chave inventada já salva e sem teste e duas com o cartão ativo; uma empresa própria com a venda de ingressos que nunca configurou o cartão, uma sem a venda de ingressos no plano e a empresa do lote com a venda de ingressos e os logins de Administrador, Gestor e Financeiro.',
+    run: async (lot) => {
+      const toSet = await cardCompany(lot, 'cartao631', 'none');
+      noteOwnCompany(lot, 'Empresa do cartão a configurar', toSet.account, ['sem credencial do cartão', ...toSet.parts, 'a chave de API é a de uma conta de teste do Asaas de quem testa: a carga não a cria'], { for: ['CF-01'] });
+      const never = await ownCompany(lot, 'semcred631');
+      await never.api.dispose();
+      enableFeatureFlagDirect(never.account.tenantId, 'feature_ticketing');
+      noteOwnCompany(lot, 'Empresa sem credencial', never.account, ['com a venda de ingressos, sem credencial do cartão'], { for: ['CE-01', 'CE-02', 'CE-03', 'CE-04'] });
+      const invented = await cardCompany(lot, 'inventada631', 'saved');
+      noteOwnCompany(lot, 'Empresa com chave inventada', invented.account, ['credencial salva com uma chave que o Asaas não conhece, "Falta testar a conexão"', ...invented.parts, 'o teste de conexão chama o Asaas: precisa de internet'], { for: ['CE-07'] });
+      for (let i = 0; i < 2; i++) {
+        const active = await cardCompany(lot, `ativo631${i + 1}`, 'active');
+        noteOwnCompany(lot, `Empresa com o cartão ativo ${i + 1}`, active.account, ['cartão "Ativo", gravado pela carga', ...active.parts], { for: [['CF-02'], ['CF-03']][i] });
+      }
+      const [noTickets] = await companyAccounts(lot, 'semingresso631', 1, { confirmed: true, onboarded: true });
+      noteOwnCompany(lot, 'Empresa sem a venda de ingressos', noTickets!, ['sem o add-on de ingressos'], { for: ['CE-05'] });
+      await feature(lot, 'feature_ticketing');
+      noteCompany(lot, { for: ['CE-08'] });
+      await noteRoleUsers(lot, { for: [[], [], ['CE-06']] });
     },
   },
 ];

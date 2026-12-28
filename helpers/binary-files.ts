@@ -4,7 +4,7 @@ import { deflateRawSync, deflateSync, inflateRawSync } from 'zlib';
  * Arquivos binários montados em memória para os testes de limite de entrada
  * (PLANO-SEGURANCA §12): PNG válido de um tamanho escolhido e DOCX (ZIP) com o
  * tamanho descompactado declarado no diretório central — o zip bomb que o back
- * recusa antes de abrir o pacote.
+ * recusa antes de abrir o pacote. O PDF com texto serve à massa de teste (9.16).
  */
 
 const CRC_TABLE = (() => {
@@ -155,6 +155,37 @@ export function docxBytes(text: string, opts: { declaredDocumentBytes?: number }
       declaredSize: opts.declaredDocumentBytes,
     },
   ]);
+}
+
+/**
+ * PDF de uma página com uma linha de texto por item (Helvetica, Latin-1), que o
+ * leitor do back extrai como texto. O back trata como digitalizada a página com
+ * menos de 100 caracteres (`MinCharsPerPageForNativeText`), então quem quer a
+ * leitura passa mais que isso. Sem linhas, a página traz só um desenho: é o PDF
+ * escaneado, sem texto.
+ */
+export function pdfBytes(lines: string[]): Buffer {
+  const escaped = lines.map((line) => `(${line.replace(/[\\()]/g, '\\$&')}) Tj T*`);
+  const content = lines.length ? `BT /F1 11 Tf 16 TL 50 790 Td\n${escaped.join('\n')}\nET` : '0.6 g 100 400 300 200 re f';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((body, i) => {
+    const offset = pdf.length;
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  // Latin-1: um byte por caractere, o que mantém os deslocamentos do xref certos.
+  return Buffer.from(pdf, 'latin1');
 }
 
 /**

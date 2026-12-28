@@ -49,7 +49,7 @@ export async function createInBatches<T>(
 /** POST /api/clients */
 export async function apiCreateClient(
   api: APIRequestContext,
-  overrides: Partial<ReturnType<typeof fakeClient>> & { type?: 'PF' | 'PJ' } = {},
+  overrides: Partial<ReturnType<typeof fakeClient>> & { type?: 'PF' | 'PJ'; birthDate?: string } = {},
 ): Promise<CreatedEntity> {
   const fake = { ...fakeClient(), ...overrides };
   const res = await api.post('/api/clients', {
@@ -60,6 +60,7 @@ export async function apiCreateClient(
       phone: fake.phone,
       document: fake.document,
       address: fakeAddress(),
+      ...(overrides.birthDate ? { birthDate: overrides.birthDate } : {}),
     },
   });
   await expectOk(res, 'apiCreateClient');
@@ -482,6 +483,8 @@ export async function apiCreateContactIdentity(
     whatsappPhones: string[];
     /** Consentimento de todos os pontos (`ContactConsentStatus`); omitido = o default do back. */
     consentStatus?: 'Unknown' | 'OptIn' | 'OptOut';
+    /** Cliente vinculado (a tela não vincula; só a API e a conversão de lead). */
+    clientId?: string;
   },
 ): Promise<CreatedEntity & { displayName: string }> {
   const res = await api.post('/api/contact-identities', {
@@ -489,7 +492,7 @@ export async function apiCreateContactIdentity(
       displayName: input.displayName ?? `Contato E2E ${Date.now()}`,
       source: 'Manual',
       isKnown: true,
-      clientId: null,
+      clientId: input.clientId ?? null,
       tags: null,
       notes: null,
       points: input.whatsappPhones.map((value, i) => ({
@@ -565,6 +568,120 @@ export async function apiSetEventDepartureLocation(
 ): Promise<void> {
   const res = await api.put(`/api/events/${eventId}/departure-location`, { data: { stockLocationId } });
   await expectOk(res, 'apiSetEventDepartureLocation');
+}
+
+/** POST /api/displacement-rules — regra ativa com uma faixa só, por km. `Cost` = o que a empresa gasta; `Charge` = o que o cliente paga. */
+export async function apiCreateDisplacementRule(
+  api: APIRequestContext,
+  input: { name: string; purpose: 'Cost' | 'Charge'; amountPerKm: number },
+): Promise<CreatedEntity> {
+  const res = await api.post('/api/displacement-rules', {
+    data: {
+      name: input.name,
+      roundTrip: true,
+      perCollaborator: false,
+      minimumCharge: 0,
+      bands: [{ fromKm: 0, toKm: null, mode: 'PerKm', amount: input.amountPerKm }],
+      purpose: input.purpose,
+      status: 'Active',
+    },
+  });
+  await expectOk(res, 'apiCreateDisplacementRule');
+  const body = await res.json();
+  return body.data ?? body;
+}
+
+/** POST /api/additional-cost-templates — custo adicional de valor fixo do cadastro. */
+export async function apiCreateAdditionalCost(
+  api: APIRequestContext,
+  input: { name: string; amount: number; passThroughToClient?: boolean },
+): Promise<CreatedEntity> {
+  const res = await api.post('/api/additional-cost-templates', {
+    data: { name: input.name, kind: 'Fixed', defaultAmount: input.amount, displacementRuleId: null, passThroughToClient: input.passThroughToClient ?? false },
+  });
+  await expectOk(res, 'apiCreateAdditionalCost');
+  const body = await res.json();
+  return body.data ?? body;
+}
+
+/** POST /api/budget-templates — modelo do "Resumo WhatsApp"; o padrão é um só por empresa. */
+export async function apiCreateBudgetTemplate(
+  api: APIRequestContext,
+  input: { name: string; body: string; isDefault?: boolean },
+): Promise<CreatedEntity> {
+  const res = await api.post('/api/budget-templates', { data: { name: input.name, body: input.body, isDefault: input.isDefault ?? false } });
+  await expectOk(res, 'apiCreateBudgetTemplate');
+  const body = await res.json();
+  return body.data ?? body;
+}
+
+/** POST /api/stock/locations — escritório ou depósito, sem responsável. Exige `feature_stock`. */
+export async function apiCreateStockLocation(api: APIRequestContext, name: string): Promise<CreatedEntity> {
+  const res = await api.post('/api/stock/locations', { data: { name, type: 'Office', collaboratorId: null, address: null, notes: null } });
+  await expectOk(res, 'apiCreateStockLocation');
+  const body = await res.json();
+  return body.data ?? body;
+}
+
+/** O Local Principal da empresa: nasce sozinho na primeira entrada de estoque. */
+export async function apiPrimaryStockLocationId(api: APIRequestContext): Promise<string> {
+  const res = await api.get('/api/stock/locations');
+  await expectOk(res, 'GET /api/stock/locations');
+  const body = await res.json();
+  const data = body.data ?? body;
+  const items = (Array.isArray(data) ? data : data.items) as Array<{ id: string; isPrimary: boolean }>;
+  const primary = items.find((l) => l.isPrimary);
+  if (!primary) throw new Error('a empresa não tem Local Principal (dê uma entrada de estoque antes)');
+  return primary.id;
+}
+
+/** POST /api/stock/reservations — reserva manual, sem validade. */
+export async function apiCreateStockReservation(
+  api: APIRequestContext,
+  input: { productId: string; locationId: string; quantity: number; reason: string },
+): Promise<void> {
+  const res = await api.post('/api/stock/reservations', { data: { ...input, expiresAt: null } });
+  await expectOk(res, 'apiCreateStockReservation');
+}
+
+/** O rascunho de entrada de compra, com o que o `apply` exige de volta. */
+export interface PurchaseEntryDraft {
+  id: string;
+  rowVersion: number;
+  selectedLineCount: number;
+  selectedLinesTotal: number;
+}
+
+/** POST /api/stock/purchase-entries — rascunho digitado; linha com `productId` nasce marcada. */
+export async function apiCreatePurchaseEntry(
+  api: APIRequestContext,
+  input: {
+    supplierName: string;
+    issuedAt: string;
+    supplierDocument?: string;
+    invoiceNumber?: string;
+    lines: Array<{ quantity: number; unitPrice: number; productId?: string; rawDescription?: string }>;
+  },
+): Promise<PurchaseEntryDraft> {
+  const res = await api.post('/api/stock/purchase-entries', {
+    data: { ...input, lines: input.lines.map((l) => ({ ...l, selected: l.productId !== undefined })) },
+  });
+  await expectOk(res, 'apiCreatePurchaseEntry');
+  const body = await res.json();
+  return body.data ?? body;
+}
+
+/** POST /api/stock/purchase-entries/{id}/apply — ecoa o que o rascunho devolveu; lança a despesa em "Material". */
+export async function apiApplyPurchaseEntry(api: APIRequestContext, entry: PurchaseEntryDraft): Promise<void> {
+  const res = await api.post(`/api/stock/purchase-entries/${entry.id}/apply`, {
+    data: {
+      rowVersion: entry.rowVersion,
+      expectedLineCount: entry.selectedLineCount,
+      expectedLinesTotal: entry.selectedLinesTotal,
+      expenseCategory: 'Material',
+    },
+  });
+  await expectOk(res, 'apiApplyPurchaseEntry');
 }
 
 /** GET /api/clients — útil pra validar listagem após criar */
