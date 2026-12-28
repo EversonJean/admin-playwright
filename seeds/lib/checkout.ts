@@ -12,6 +12,8 @@ import {
   seedCheckoutAiSuggestionsDirect,
   seedCollaboratorPortalUserDirect,
 } from '../../helpers/db-helper';
+import { enableFeatureFlagDirect } from '../../helpers/db-helper';
+import { apiChangeTenantPlanBySuperAdmin } from '../../helpers/platform-panel';
 import { tenantDayPlus } from '../../helpers/rain-plan';
 import {
   apiCreateEquipmentType,
@@ -20,7 +22,8 @@ import {
   apiTransitionRental,
 } from '../../helpers/rental-preparation';
 import { assertOk, readJson } from '../../helpers/response';
-import { acceptedEventsAt, EventSlot, feature, Named, RECORDS_PER_FLOW, SeededEvent } from './builders';
+import { setupAcceptedEvent } from '../../helpers/setup-flows';
+import { acceptedEventsAt, companyAccounts, EventSlot, extraCompanyApi, feature, Named, RECORDS_PER_FLOW, SeededAccount, SeededEvent, SIGNUP_PLAN_CODE } from './builders';
 import { Lot } from './lot';
 import { dayPlus, randomPeople } from './random';
 
@@ -41,13 +44,6 @@ export const CHECKOUT_RULE_TITLE = 'Dobrar a lona e conferir as molas';
 
 /** Etapa 295 (13.10): a regra do checkout no tipo de equipamento locado para as festas. */
 export const PORTAL_CHECKOUT_RULE_TITLE = 'Esvaziar o tobogã e enrolar a lona';
-
-/** Os horários das três festas de hoje do 13.10, sem sobrepor. */
-const PORTAL_CHECKOUT_TIMES: ReadonlyArray<readonly [string, string]> = [
-  ['09:00', '12:00'],
-  ['14:00', '17:00'],
-  ['18:00', '21:00'],
-];
 
 /** Os retornáveis do checkout, um cadastro por lote (o 6.18, o 6.20 e o 13.10 dividem). */
 export function checkoutReusableProducts(lot: Lot): Promise<Named[]> {
@@ -164,12 +160,12 @@ export function portalCheckoutEquipmentType(lot: Lot): Promise<Named> {
  * quatro colaboradores novos com acesso ao Portal: líder e colega confirmados,
  * um escalado que não respondeu e um que recusou (quatro por festa porque as
  * festas são no mesmo dia). Devolve as festas e a linha de anotação de cada uma.
- * O 6.21 pede uma festa em outro horário (`times`), para não sobrepor as do 13.10
- * no mesmo lote.
+ * Cada fluxo passa os próprios horários (`times`); cada festa tem equipe e
+ * unidade locada próprias, então o horário pode cruzar o de outro fluxo.
  */
 export async function todayCheckoutParties(
   lot: Lot,
-  times: ReadonlyArray<readonly [string, string]> = PORTAL_CHECKOUT_TIMES,
+  times: ReadonlyArray<readonly [string, string]>,
   tag = '',
   partyLabel: (i: number) => string = (i) => `festa ${i + 1}`,
 ): Promise<{ parties: SeededEvent[]; lines: string[]; equipment: Named }> {
@@ -187,7 +183,9 @@ export async function todayCheckoutParties(
     slots.push({ date: tenantDayPlus(0), startTime, endTime, activity: { id: activity.id, name }, fixedDate: true });
   }
   const parties = await acceptedEventsAt(lot, slots);
+  // Etapa 566 — o sorteio não repete nome e o conjunto é menor que 44: com mais de 7 festas (13.10), as pessoas que faltam vêm de outro sorteio, com outro e-mail. Até 7 festas, o sorteio é o de antes.
   const people = randomPeople(lot.rng, lot.id, times.length * 4, `checkout${tag}`);
+  for (let k = 1; people.length < times.length * 4; k++) people.push(...randomPeople(lot.rng, lot.id, times.length * 4 - people.length, `checkout${tag}-${k}`));
   const roles = ['líder, confirmado', 'colega, confirmado', 'escalado, sem responder', 'recusou'] as const;
   const lines: string[] = [];
   for (let i = 0; i < parties.length; i++) {
@@ -258,22 +256,32 @@ export const CHECKOUT_AI_SUGGESTIONS: CheckoutAiSuggestionSeed[] = [
   },
 ];
 
-/** Etapa 297 (6.21): horário da festa de hoje do Portal, fora dos três do 13.10. */
-const AI_PORTAL_TIMES: ReadonlyArray<readonly [string, string]> = [['07:00', '08:30']];
+/** Etapa 297 (6.21): horários das festas de hoje do Portal; cada festa tem equipe e unidade locada próprias, então o horário pode cruzar (Etapa 566: uma por cenário que avalia a sugestão). */
+const AI_PORTAL_TIMES: ReadonlyArray<readonly [string, string]> = [
+  ['07:00', '08:30'],
+  ['05:30', '06:45'],
+];
 
-/** O que cada festa preparada do escritório tem, para a anotação e para o seed. */
+const AI_TWO_HOURS_AGO = { minutesAgo: 120, full: false, note: '3 sugestões da IA esperando avaliação · a última sugestão foi há 2 horas: "Sugerir de novo" liberado' };
+
+/** O que cada festa preparada do escritório tem, para a anotação e para o seed (Etapa 566: uma por cenário que a consome). */
 const AI_PREPARED_STATES = [
-  { minutesAgo: 120, full: false, note: '3 sugestões da IA esperando avaliação · a última sugestão foi há 2 horas: "Sugerir de novo" liberado' },
+  AI_TWO_HOURS_AGO,
+  AI_TWO_HOURS_AGO,
+  AI_TWO_HOURS_AGO,
+  AI_TWO_HOURS_AGO,
+  AI_TWO_HOURS_AGO,
   { minutesAgo: 10, full: false, note: '3 sugestões da IA esperando avaliação · a última sugestão foi há 10 minutos: "Sugerir de novo" recusa até completar 1 hora' },
   { minutesAgo: 120, full: true, note: '3 sugestões da IA e a lista cheia (60 itens) · "Sugerir de novo" recusa pelo limite de itens' },
 ] as const;
 
 /**
  * Etapa 297 (6.21): o add-on de IA, os logins de perfil, 3 festas com o
- * checkout ainda não aberto, 3 com o checkout aberto e as sugestões gravadas
- * (com o carimbo da última sugestão em cada situação do "Sugerir de novo") e 1
- * festa de hoje com líder e colega confirmados no Portal, também com as
- * sugestões. Os checkouts preparados abrem ANTES de o recurso "Checkout da festa
+ * checkout ainda não aberto, as festas com o checkout aberto e as sugestões
+ * gravadas (com o carimbo da última sugestão em cada situação do "Sugerir de
+ * novo", `AI_PREPARED_STATES`) e as festas de hoje com líder e colega
+ * confirmados no Portal, também com as sugestões (Etapa 566: uma festa por
+ * cenário que avalia, conclui ou pede de novo). Os checkouts preparados abrem ANTES de o recurso "Checkout da festa
  * com IA" ser ligado: com ele ligado, a primeira abertura pediria a sugestão à
  * IA, e a resposta (ou a falha) do provedor chegaria depois do seed, regravando
  * o carimbo da última sugestão.
@@ -287,7 +295,7 @@ export async function aiCheckoutParties(lot: Lot): Promise<{
   const office = (await checkoutParties(lot, RECORDS_PER_FLOW + AI_PREPARED_STATES.length, 74, 'IA')).map((p) => p.party);
   const fresh = office.slice(0, RECORDS_PER_FLOW);
   const preparedParties = office.slice(RECORDS_PER_FLOW);
-  const today = await todayCheckoutParties(lot, AI_PORTAL_TIMES, 'IA', () => 'festa de hoje com sugestões da IA');
+  const today = await todayCheckoutParties(lot, AI_PORTAL_TIMES, 'IA', (i) => `festa de hoje ${i + 1} com sugestões da IA`);
 
   const prepared: Array<{ party: SeededEvent; note: string }> = [];
   for (let i = 0; i < preparedParties.length; i++) {
@@ -329,67 +337,101 @@ function voiceOfClientCard(lot: Lot): Promise<boolean> {
 export const ON_SITE_SEEDED_RATING = 4;
 export const ON_SITE_SEEDED_COMMENT = 'A equipe foi ótima com as crianças';
 
-/** Etapa 298 (12.3): horário da festa de hoje do Portal, fora dos do 13.10 e do 6.21. */
+/** Etapa 298 (12.3): horário da festa de hoje do Portal; cada festa tem equipe e unidade locada próprias, então o horário pode cruzar. */
 const ON_SITE_PORTAL_TIMES: ReadonlyArray<readonly [string, string]> = [['12:15', '13:45']];
 
 /**
  * Etapa 298 (12.3): o add-on de IA e o card "Voz do cliente" ligados ANTES de
  * qualquer avaliação (o handler do Feedback só grava com os dois), 3 festas do
- * escritório com o checkout aberto e a "Avaliação do cliente" pendente, 1 festa
- * já avaliada com 4 estrelas e comentário (a resolução publica o evento, e o
- * retorno "No local" nasce pelo Outbox logo depois da carga) e 1 festa de hoje
- * com líder e colega confirmados no Portal.
+ * escritório com o checkout aberto e a "Avaliação do cliente" pendente, 3 festas
+ * já avaliadas com 4 estrelas e comentário (a resolução publica o evento, e o
+ * retorno "No local" nasce pelo Outbox logo depois da carga; Etapa 566: uma por
+ * cenário que a desfaz, a refaz ou soma o painel) e 1 festa de hoje com líder e
+ * colega confirmados no Portal.
  */
 export async function onSiteRatingParties(lot: Lot): Promise<{
   pending: SeededEvent[];
-  rated: SeededEvent;
+  rated: SeededEvent[];
   today: { parties: SeededEvent[]; lines: string[] };
 }> {
   await feature(lot, 'feature_ai');
   await voiceOfClientCard(lot);
-  const office = (await checkoutParties(lot, RECORDS_PER_FLOW + 1, 130, 'VdC')).map((p) => p.party);
+  const office = (await checkoutParties(lot, RECORDS_PER_FLOW * 2, 130, 'VdC')).map((p) => p.party);
   const pending = office.slice(0, RECORDS_PER_FLOW);
-  const rated = office[RECORDS_PER_FLOW]!;
+  const rated = office.slice(RECORDS_PER_FLOW);
   for (const party of pending) await openCheckout(lot, party.id);
 
-  const items = await openCheckout(lot, rated.id);
-  const rating = items.find((i) => i.kind === 'ClientRating');
-  if (!rating) throw new Error('12.3: o checkout da festa avaliada não tem "Avaliação do cliente" (itens sugeridos do modelo).');
-  await checkoutPost(lot, rated.id, `items/${rating.id}/resolve`, {
-    status: 'Done',
-    note: ON_SITE_SEEDED_COMMENT,
-    rating: ON_SITE_SEEDED_RATING,
-  });
+  for (const party of rated) {
+    const items = await openCheckout(lot, party.id);
+    const rating = items.find((i) => i.kind === 'ClientRating');
+    if (!rating) throw new Error('12.3: o checkout da festa avaliada não tem "Avaliação do cliente" (itens sugeridos do modelo).');
+    await checkoutPost(lot, party.id, `items/${rating.id}/resolve`, {
+      status: 'Done',
+      note: ON_SITE_SEEDED_COMMENT,
+      rating: ON_SITE_SEEDED_RATING,
+    });
+  }
 
   const today = await todayCheckoutParties(lot, ON_SITE_PORTAL_TIMES, 'VdC', () => 'festa de hoje da Voz do cliente');
   return { pending, rated, today };
 }
 
+/**
+ * Etapa 566 (12.3): uma empresa própria do cenário com o checkout ligado (os
+ * itens sugeridos) e uma festa aceita com o checkout aberto e a "Avaliação do
+ * cliente" pendente. Com `withAi`, o add-on de IA (por SQL antes de qualquer
+ * leitura, e o plano reaplicado pelo painel) e a "Voz do cliente" ligados; sem
+ * ele, a empresa fica no plano do cadastro, sem IA. É outra empresa porque o
+ * cenário desliga a "Voz do cliente" ou pede o plano sem IA, que valem para a
+ * empresa inteira.
+ */
+export async function checkoutCompany(lot: Lot, tag: string, withAi: boolean): Promise<{ account: SeededAccount; partyId: string }> {
+  const [account] = await companyAccounts(lot, tag, 1, { confirmed: true, onboarded: true });
+  if (withAi) {
+    enableFeatureFlagDirect(account!.tenantId, 'feature_ai');
+    await apiChangeTenantPlanBySuperAdmin(account!.tenantId, SIGNUP_PLAN_CODE);
+  }
+  const api = await extraCompanyApi(account!);
+  try {
+    if (withAi) await apiSetAiFeature(api, 'ai_voice_of_client', true);
+    await apiSetSettingParameter(api, 'EVENT_CHECKOUT_ENABLED', 'true');
+    await assertOk(await api.post('/api/checkout/template-items/starter'), 'POST /api/checkout/template-items/starter (massa)');
+    const { eventId } = await setupAcceptedEvent(api, { budget: { eventDate: dayPlus(40), childrenCount: 12 } });
+    await assertOk(await api.get(`/api/events/${eventId}/checkout`), 'GET /api/events/{id}/checkout (massa)');
+    return { account: account!, partyId: eventId };
+  } finally {
+    await api.dispose();
+  }
+}
+
 // ───────────────────────── FC-38: o checkout da festa de ponta a ponta ─────────────────────────
 
-/** FC-38: horários das festas de hoje, fora dos do 13.10, do 6.21 e do 12.3. */
+/** FC-38: horários das festas de hoje, uma por cenário (Etapa 566); cada festa tem equipe e unidade locada próprias, então o horário pode cruzar. */
 const FULL_FLOW_PORTAL_TIMES: ReadonlyArray<readonly [string, string]> = [
   ['17:15', '17:55'],
   ['21:15', '22:15'],
+  ['20:00', '21:00'],
   ['22:30', '23:30'],
 ];
 
 /**
  * FC-38 (`tests/fluxos-completos/38-checkout-da-festa.spec.ts`): o ponto de
- * partida do encadeamento. O add-on de IA e a "Voz do cliente" ligados ANTES de
- * qualquer avaliação (o handler do Feedback só grava com os dois); 3 festas de
- * hoje do 13.10 (retornável, brinquedo locado com regra, líder e colega
- * confirmados no Portal), a terceira com as 3 sugestões da IA gravadas (o
- * simulador de IA não devolve itens de checkout) e o "Checkout da festa com IA"
- * ligado depois dela, pelo mesmo motivo do 6.21; e 1 festa futura com o checkout
- * ainda não aberto, a "próxima festa" que traz o item levado ao modelo.
+ * partida do encadeamento, na empresa própria do fluxo (Etapa 566). O add-on de
+ * IA por SQL (a empresa acabou de nascer, e o cache de entitlements está vazio)
+ * e a "Voz do cliente" ligados ANTES de qualquer avaliação (o handler do
+ * Feedback só grava com os dois); 4 festas de hoje do 13.10 (retornável,
+ * brinquedo locado com regra, líder e colega confirmados no Portal), a última
+ * com as 3 sugestões da IA gravadas (o simulador de IA não devolve itens de
+ * checkout) e o "Checkout da festa com IA" ligado depois dela, pelo mesmo motivo
+ * do 6.21; e 1 festa futura com o checkout ainda não aberto, a "próxima festa"
+ * que traz o item levado ao modelo.
  */
 export async function fullFlowCheckoutParties(lot: Lot): Promise<{
   today: { parties: SeededEvent[]; lines: string[] };
   withAi: SeededEvent;
   next: SeededEvent;
 }> {
-  await feature(lot, 'feature_ai');
+  enableFeatureFlagDirect(lot.company.tenantId, 'feature_ai');
   await voiceOfClientCard(lot);
   const today = await todayCheckoutParties(lot, FULL_FLOW_PORTAL_TIMES, 'FC38', (i) => `FC-38, festa ${i + 1} de hoje`);
   const withAi = today.parties[today.parties.length - 1]!;

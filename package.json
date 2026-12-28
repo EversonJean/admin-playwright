@@ -21,6 +21,7 @@
     "test:ui": "playwright test --ui",
     "test:debug": "playwright test --debug",
     "test:smoke": "playwright test --grep @smoke",
+    "smoke:remote": "playwright test --config playwright.remote.config.ts",
     "report": "playwright show-report",
     "codegen": "playwright codegen http://localhost:4200",
     "db:reset": "node scripts/db-reset.js",

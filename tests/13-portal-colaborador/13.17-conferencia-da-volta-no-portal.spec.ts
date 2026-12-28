@@ -48,8 +48,8 @@ import { snack } from '../../helpers/ui';
 import { createReturnCheckType, takeRentalToUse } from '../../seeds/lib/return-check';
 
 /**
- * Fluxo: negócio 13.15 — Conferência da volta no Portal
- * Diagrama: docs/fluxos/negocio-13.15-conferencia-da-volta-no-portal.mmd
+ * Fluxo: negócio 13.17 — Conferência da volta no Portal
+ * Diagrama: docs/fluxos/negocio-13.17-conferencia-da-volta-no-portal.mmd
  * Plano: docs/implementados/PLANO-CONFERENCIA-AO-GUARDAR.md §7 (CG-E)
  *
  * Registro e2e: E5 (a equipe confere e conclui), E19 (foto do dano e quem desfaz a marca
@@ -158,7 +158,7 @@ async function openPortalReturn(page: Page, rentalId: string): Promise<void> {
   await expect(page.getByTestId('portal-rental-return-detail')).toBeVisible({ timeout: 30_000 });
 }
 
-test.describe('Negócio 13.15 — Conferência da volta no Portal', () => {
+test.describe('Negócio 13.17 — Conferência da volta no Portal', () => {
   test('@flow E5: the pickup driver starts, checks with photo and count and completes in the Portal, and the manager sees "(equipe)"; who is out of the pickup crew does not see it', async ({
     authApi,
     authPage,

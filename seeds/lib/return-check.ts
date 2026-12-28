@@ -12,7 +12,7 @@ import { Lot } from './lot';
 
 /**
  * Conferência da volta (PLANO-CONFERENCIA-AO-GUARDAR): o que as massas dos fluxos
- * 13.15 (Portal), 15.4, FC-43, FC-44 e FC-45 (escritório) dividem. Mora aqui porque o
+ * 13.17 (Portal), 15.4, FC-43, FC-44 e FC-45 (escritório) dividem. Mora aqui porque o
  * `full-flows.ts` importa o `13-portal.ts`: importar de volta fecharia um ciclo.
  */
 

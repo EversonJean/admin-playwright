@@ -11,6 +11,7 @@ Testes ponta a ponta (Playwright + Chromium) do Recreativo 2: front Angular + ba
 | `helpers/` | `api-client` (contexto HTTP, signup+confirmação), `api-entities` (`apiCreateClient`, `apiCreateActivity`… criam pré-condição via API), `api-event-flow`, `setup-flows`, `external-calendar` (conectar o Google pelo fake, com step-up), `smoke` (`smokeRoute(page, rota, { ready })`, `ready` = `data-testid` da raiz da tela, obrigatório), `test-data` (`fake*`), `display-code` (`displayCode(id)`, o código curto do back: 8 últimos hex no UUID v7, 8 primeiros no v4), `db-helper`, `fake-providers` (controle dos fakes), `response` (`readJson`, `assertOk`, `apiErrorCodes`, `unwrapList`), `ui` (`snack`), `types`, `whatsapp-flow` (canal, inbound, conversas e envios pelo fake), `workers` (estado dos workers no Super Admin; `waitForWorkerCycleAfter` espera um ciclo seguinte sem sleep fixo), `local-storage` (`storedDocumentFile`, o arquivo de uma key no storage local do back), `client-messages` (lembrete de parcela aguardando ok: `setupReminderParty`, `waitForPendingMessage`, modelo `PaymentReminder` aprovado no WhatsApp) | — |
 | `fake-providers/` | um servidor Fastify por provedor externo, com `/_control/*` | sim |
 | `scripts/` | `db-reset.js`, `gen-stubs.js`, `seed.js` (linha de comando da massa) | — |
+| `tests-remote/` | **fumaça só de leitura contra o ambiente implantado** (Etapa 461): `fumaca.spec.ts` (um teste, um `test.step` por área do menu do Gestor), `write-guard.ts` (trava que aborta toda escrita fora de login, refresh e logout), `smoke-steps.ts` (entrada, conferência da conta, área, saída), `manager-areas.ts` (rotas e `data-testid`), `smoke-env.ts` (`SMOKE_URL`, `SMOKE_EMAIL`, `SMOKE_PASSWORD`); config própria (`playwright.remote.config.ts`, projeto `fumaca-remota`), fora do `npm test` e do `run-tests.js e2e`. Importa só `helpers/smoke.ts`: nada de `fixtures/`, `db-helper` nem `api-client`. Runbook: `docs/runbooks/fumaca-pos-deploy.md` | — |
 | `seeds/` | carga de **massa de teste manual** por fluxo (`npm run seed -- <fluxo> [--runs N]`): uma empresa nova por lote, pelo menos 3 registros por fluxo, dados sorteados; config própria (`playwright.seed.config.ts`), fora do `npm test` | sim |
 
 ## Comandos
@@ -26,7 +27,12 @@ npm run test:smoke             # só @smoke
 SKIP_WEBSERVER=true npm test   # back/front já rodando em outro terminal
 npm run db:reset
 npm run seed -- 5.3 --runs 2   # massa de teste manual do fluxo 5.3, dois lotes (aplicação já no ar; --list mostra os fluxos)
+npm run smoke:remote           # fumaça remota: só à mão, pelo runbook docs/runbooks/fumaca-pos-deploy.md (SMOKE_* na sessão)
 ```
+
+[PROIBIDO] Agente rodar `npm run smoke:remote` contra ambiente implantado: a conta e a senha são do usuário, e cada login recusado conta para o bloqueio da conta. A prova da fumaça é o `tests/0-infra/fumaca-remota.spec.ts`, que roda a config remota em processo filho contra a stack local e entra no `/e2e-plano`. A config remota tem `trace` e `video` desligados e a senha entra no campo por `evaluate`, nunca por `fill`: o trace e o título da ação no relatório guardariam o texto digitado.
+
+[ALERTA] O `error-context.md` que o Playwright grava em toda falha (retrato ARIA da página, em `test-results/` e no relatório HTML) leva o valor dos campos, inclusive o de senha; `trace: 'off'` e a senha por `evaluate` não bastam. A config remota liga `PLAYWRIGHT_NO_COPY_PROMPT=1` (desliga o retrato no `_takePageSnapshot`) e o `signIn` limpa o campo num `finally` antes de qualquer falha possível na tela de login (Etapa 461).
 
 Agente roda pelo script, não pelo `npx` cru: `node .claude/scripts/run-tests.js e2e <spec>[,<spec2>]` (da raiz do workspace) confere o dono das portas (para se for o outro clone), faz o `dotnet build`, roda com relatório JSON e devolve só teste, `arquivo:linha`, mensagem e o caminho do `error-context.md`, screenshot e trace de cada falha. `--check` faz só a conferência das portas.
 

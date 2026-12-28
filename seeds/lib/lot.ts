@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { APIRequestContext } from '@playwright/test';
-import { createApiContext, createBearerApiContext, signupAndConfirm } from '../../helpers/api-client';
+import { createApiContext, createBearerApiContext, loginViaApi, signupAndConfirm } from '../../helpers/api-client';
 import { apiCompleteOnboarding } from '../../helpers/api-entities';
 import { createRng, newLotId, randomCompanyName, randomPeople, Rng } from './random';
 
@@ -34,6 +34,18 @@ export interface LotRecord {
   flow: string;
   label: string;
   detail: string;
+  /** Cenários do arquivo do fluxo (`CF-01`, `CE-06`) a que o registro serve; vazio = cadastro de apoio. */
+  for: string[];
+}
+
+/** Rótulo de UM registro: os cenários a que ele serve. */
+export interface NoteFor {
+  for?: string[];
+}
+
+/** Rótulo de um auxiliar que anota vários registros: uma lista por registro, na ordem em que ele anota. */
+export interface NotesFor {
+  for?: string[][];
 }
 
 export interface LotLogin {
@@ -56,8 +68,12 @@ export interface Lot {
   logins: LotLogin[];
   /** Fluxo em carga: o `note` grava o registro nele. */
   currentFlow: string;
-  /** Anota um registro do fluxo em carga; é o que a pessoa lê para saber qual usar. */
-  note(label: string, detail: string): void;
+  /**
+   * Anota um registro do fluxo em carga; é o que a pessoa lê para saber qual
+   * usar. `for`: os cenários a que ele serve (vai para a coluna "Serve a" e
+   * para o bloco Massa de teste do cenário).
+   */
+  note(label: string, detail: string, opts?: NoteFor): void;
   addLogin(login: LotLogin): void;
   /** Construtor compartilhado: roda uma vez por lote, mesmo pedido por vários fluxos. */
   once<T>(key: string, build: () => Promise<T>): Promise<T>;
@@ -68,8 +84,17 @@ export interface Lot {
    * recusadas pela regra de agenda (`Schedule.H1`).
    */
   freeDay(iso: string): string;
+  /**
+   * Refaz o login do dono e troca o `api` quando o token passou de 20 min: o
+   * JWT da stack vale 30 (`Jwt:ExpiresInMinutes`), e a carga de todos os
+   * fluxos leva perto de uma hora (Etapa 566). O `run.seed.ts` chama antes de
+   * cada fluxo.
+   */
+  renewIfOld(): Promise<void>;
   dispose(): Promise<void>;
 }
+
+const RENEW_AFTER_MS = 20 * 60_000;
 
 export async function openLot(forcedId?: string): Promise<Lot> {
   const id = forcedId ?? newLotId();
@@ -101,6 +126,7 @@ export async function openLot(forcedId?: string): Promise<Lot> {
   // Sem isto o front manda a empresa nova para o assistente de configuração a cada tela.
   await apiCompleteOnboarding(api);
 
+  let loggedAt = Date.now();
   const cache = new Map<string, Promise<unknown>>();
   const usedDays = new Set<string>();
   const lot: Lot = {
@@ -120,8 +146,8 @@ export async function openLot(forcedId?: string): Promise<Lot> {
     records: [],
     logins: [],
     currentFlow: '',
-    note(label, detail) {
-      lot.records.push({ flow: lot.currentFlow, label, detail });
+    note(label, detail, opts) {
+      lot.records.push({ flow: lot.currentFlow, label, detail, for: opts?.for ?? [] });
     },
     addLogin(login) {
       if (!lot.logins.some((l) => l.email === login.email)) lot.logins.push(login);
@@ -138,14 +164,107 @@ export async function openLot(forcedId?: string): Promise<Lot> {
       usedDays.add(day);
       return day;
     },
-    dispose: () => api.dispose(),
+    async renewIfOld() {
+      if (Date.now() - loggedAt < RENEW_AFTER_MS) return;
+      const anonLogin = await createApiContext();
+      try {
+        const { accessToken } = await loginViaApi(anonLogin, signup.email, signup.password);
+        const old = lot.api;
+        lot.api = await createBearerApiContext(accessToken);
+        loggedAt = Date.now();
+        await old.dispose();
+      } finally {
+        await anonLogin.dispose();
+      }
+    },
+    dispose: () => lot.api.dispose(),
   };
   lot.addLogin({ role: 'Dono da empresa (acesso total)', url: `${FRONT_URL}/auth/login`, email: signup.email, password: signup.password });
   return lot;
 }
 
-function cell(text: string): string {
+/** O `note` de um auxiliar que anota vários registros (veja `noter`). */
+export interface Noter {
+  (label: string, detail: string): void;
+  /** O `opts` do próximo auxiliar chamado por dentro, que anota `count` registros. */
+  take(count: number): NotesFor;
+}
+
+/**
+ * O `note` de um auxiliar que anota vários registros: o n-ésimo registro que
+ * ele anota recebe `opts.for[n]`, inclusive os que outro auxiliar chamado por
+ * dentro anota (`note.take(n)` entrega a fatia dele, na ordem).
+ */
+export function noter(lot: Lot, opts?: NotesFor): Noter {
+  let n = 0;
+  const note = ((label: string, detail: string) => lot.note(label, detail, { for: opts?.for?.[n++] })) as Noter;
+  note.take = (count) => {
+    const slice = { for: opts?.for?.slice(n, n + count) };
+    n += count;
+    return slice;
+  };
+  return note;
+}
+
+/**
+ * Link público que o back devolve (orçamento, ingresso, formulário, aditivo)
+ * com o front do lote: o back o monta com `Budget:PublicLinkBaseUrl`, cujo
+ * padrão é o domínio de produção (`BudgetOptions.cs`), e as páginas anônimas
+ * (`budgets/:token`, `tickets/:token`, `event-form/:token`, `addendums/:token`)
+ * moram no mesmo front. Toda nota de link público passa por aqui.
+ */
+export function frontLink(lot: Lot, backUrl: string): string {
+  const url = new URL(backUrl);
+  return `${lot.frontUrl}${url.pathname}${url.search}`;
+}
+
+/**
+ * Etapa 566 — arquivo que quem testa anexa, abre ou cola (imagem, texto
+ * renomeado, trecho para colar), gravado ao lado do relatório do lote, em
+ * `output/` (ignorado pelo git). Devolve o caminho, para a nota.
+ */
+export function lotFile(lot: Lot, name: string, content: Buffer | string): string {
+  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+  const file = path.join(OUTPUT_DIR, `lote-${lot.id}-${name}`);
+  fs.writeFileSync(file, content);
+  return file;
+}
+
+export function cell(text: string): string {
   return text.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+}
+
+/** `docs/cenarios-de-teste/` do workspace: dois níveis acima de `admin-playwright`. */
+export const SCENARIOS_DIR = path.resolve(__dirname, '..', '..', '..', '..', 'docs', 'cenarios-de-teste');
+
+/**
+ * Ids `CF-NN`/`CE-NN` do arquivo de cenário do fluxo, na ordem do arquivo;
+ * `null` sem a pasta (repo de e2e clonado sozinho). Mesma leitura do
+ * `.claude/scripts/check-scenarios.js` (`flowId` e `scenarioBlocks`), repetida
+ * aqui porque o repo de e2e não importa script da raiz.
+ */
+export function scenarioIds(flow: string): string[] | null {
+  if (!fs.existsSync(SCENARIOS_DIR)) return null;
+  for (const folder of fs.readdirSync(SCENARIOS_DIR)) {
+    const dir = path.join(SCENARIOS_DIR, folder);
+    if (folder === 'execucoes' || !fs.statSync(dir).isDirectory()) continue;
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(\d+(?:\.\d+)*)-.*\.md$/.exec(name);
+      if (!m || (folder === 'fluxos-completos' ? `FC-${m[1]}` : m[1]) !== flow) continue;
+      const text = fs.readFileSync(path.join(dir, name), 'utf8');
+      return [...text.matchAll(/^### (C[FE]-\d+) — /gm)].map((x) => x[1]!);
+    }
+  }
+  return [];
+}
+
+function unservedLine(flow: string, records: LotRecord[]): string {
+  const ids = scenarioIds(flow);
+  if (ids === null) return '**Cenários sem massa (prepare à mão):** veja o bloco Massa de teste do cenário.';
+  if (ids.length === 0) return '**Cenários sem massa (prepare à mão):** sem arquivo de cenário deste fluxo em `docs/cenarios-de-teste/`.';
+  const served = new Set(records.flatMap((r) => r.for));
+  const todo = ids.filter((id) => !served.has(id));
+  return `**Cenários sem massa (prepare à mão):** ${todo.length ? todo.join(', ') : 'nenhum'}.`;
 }
 
 /** Grava `seeds/output/lote-<id>.md` e devolve o caminho. */
@@ -170,7 +289,13 @@ export function writeLotReport(lot: Lot, flows: Array<{ flow: string; summary: s
     lines.push('', `### ${f.flow}`, '', f.summary, '');
     const records = lot.records.filter((r) => r.flow === f.flow);
     if (records.length === 0) lines.push('_Nenhum registro anotado._');
-    else lines.push('| Registro | Detalhe |', '|---|---|', ...records.map((r) => `| ${cell(r.label)} | ${cell(r.detail)} |`));
+    else
+      lines.push(
+        '| Registro | Detalhe | Serve a |',
+        '|---|---|---|',
+        ...records.map((r) => `| ${cell(r.label)} | ${cell(r.detail)} | ${r.for.length ? r.for.join(', ') : 'apoio'} |`),
+      );
+    lines.push('', unservedLine(f.flow, records));
   }
   lines.push(
     '',

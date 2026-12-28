@@ -10,7 +10,7 @@ import { setupAcceptedEvent } from './setup-flows';
 
 /**
  * Conferência da volta (PLANO-CONFERENCIA-AO-GUARDAR): o que os specs FC-43 a FC-45,
- * 13.15 e 15.4 dividem. As quatro portas (locação e festa, escritório e Portal) têm as
+ * 13.17 e 15.4 dividem. As quatro portas (locação e festa, escritório e Portal) têm as
  * mesmas rotas depois do endereço da conferência, então as funções recebem esse endereço.
  * Os cadastros (tipo e produto com passo "Ao guardar") são os da massa, em
  * `seeds/lib/return-check.ts`, com o `returnCheckLot` no lugar do lote.
