@@ -38,9 +38,9 @@ import { snack } from '../../helpers/ui';
 
 /**
  * Fluxo completo: o cliente informa o cupom, no pedido de orçamento e na proposta
- * Diagrama: docs/fluxos/negocio-18.4-cliente-informa-o-cupom.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.4-cliente-informa-o-cupom.md
- * (CF-01 a CF-04, CE-04, CE-05, CE-06, CE-12); o lote do E7 é o do 18.2
+ * Diagrama: docs/fluxos/negocio-19.4-cliente-informa-o-cupom.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.4-cliente-informa-o-cupom.md
+ * (CF-01 a CF-04, CE-04, CE-05, CE-06, CE-12); o lote do E7 é o do 19.2
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E5, E6, E7, E21, E40, E41 e E42):
  * - §3.4 item 1: `?cupom=` preenche o pedido; a vaga é ocupada na conversão, e a
@@ -114,7 +114,7 @@ async function fillAndCheck(page: Page, testId: string, value: string): Promise<
   expect((await checked).status(), 'conferência do cupom').toBe(200);
 }
 
-test.describe('Fluxo completo 47 — cupom do anúncio', () => {
+test.describe('Fluxo completo 51 — cupom do anúncio', () => {
   test.describe.configure({ timeout: 300_000 });
 
   // O add-on antes de qualquer leitura da empresa (cache de entitlements, `tests/CLAUDE.md`).

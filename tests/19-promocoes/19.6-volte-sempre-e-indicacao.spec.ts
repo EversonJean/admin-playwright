@@ -33,9 +33,9 @@ import { uniqueMobilePhone } from '../../helpers/test-data';
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 18.6 — Volte sempre e indicação
- * Diagrama: docs/fluxos/negocio-18.6-volte-sempre-e-indicacao.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.6-volte-sempre-e-indicacao.md
+ * Fluxo: 19.6 — Volte sempre e indicação
+ * Diagrama: docs/fluxos/negocio-19.6-volte-sempre-e-indicacao.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.6-volte-sempre-e-indicacao.md
  * (CE-04, CE-05, CE-06, CE-15)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E56 e E57), §4.2:
@@ -51,7 +51,7 @@ function newFriend(label: string): { name: string; phone: string } {
   return { name: `${label} ${uniqueSuffix()}`, phone: uniqueMobilePhone() };
 }
 
-test.describe('Fluxo 18.6 — Volte sempre e indicação', () => {
+test.describe('Fluxo 19.6 — Volte sempre e indicação', () => {
   test.describe.configure({ timeout: 300_000 });
 
   // O add-on antes de qualquer leitura da empresa (cache de entitlements, `tests/CLAUDE.md`).

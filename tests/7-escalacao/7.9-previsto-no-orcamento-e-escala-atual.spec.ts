@@ -17,8 +17,8 @@ import { loginWithoutPermissions, setupAcceptedEvent, withSessionPage } from '..
 import { nextSaturday, WEEK_STAFFING_ROUTE } from '../../helpers/week-staffing';
 
 /**
- * Fluxo: 7.7 — Previsto no orçamento e escala atual
- * Diagrama: docs/fluxos/negocio-7.7-previsto-no-orcamento-e-escala-atual.mmd
+ * Fluxo: 7.9 — Previsto no orçamento e escala atual
+ * Diagrama: docs/fluxos/negocio-7.9-previsto-no-orcamento-e-escala-atual.mmd
  *
  * E11, E47, E48 e E49 do registro e2e do PLANO-PRECIFICACAO-DO-ORCAMENTO (§9,
  * PO-I, Etapa 383). Festa de R$ 1.000,00 com 3 pessoas: 1 líder Pleno (R$ 150,00)
@@ -58,10 +58,10 @@ async function frozenFacts(api: APIRequestContext, eventId: string) {
   };
 }
 
-test.describe('Fluxo 7.7 — Previsto no orçamento e escala atual', () => {
+test.describe('Fluxo 7.9 — Previsto no orçamento e escala atual', () => {
   test.describe.configure({ timeout: 180_000 });
 
-  // E11 — §9 item 3; cenário 7.7, CF-01 e CF-02.
+  // E11 — §9 item 3; cenário 7.9, CF-01 e CF-02.
   test('E11 @flow trocar um escalado por outro mais barato muda a escala atual, e não o previsto, o preço nem a margem estimada', async ({
     authApi,
     authPage,
@@ -103,7 +103,7 @@ test.describe('Fluxo 7.7 — Previsto no orçamento e escala atual', () => {
     expect(await frozenFacts(authApi, eventId)).toEqual(before);
   });
 
-  // E47 — §9 back 1 e 2, regra 3; cenário 7.7, CF-01 e CE-06.
+  // E47 — §9 back 1 e 2, regra 3; cenário 7.9, CF-01 e CE-06.
   test('E47 @flow o aceite congela a composição, a mesma na aba Equipe e no custo; mudar o valor do nível altera só a escala atual, e equipe incompleta não mostra a diferença', async ({
     authApi,
     authPage,
@@ -195,7 +195,7 @@ test.describe('Fluxo 7.7 — Previsto no orçamento e escala atual', () => {
     expect(await frozenFacts(authApi, eventId), 'depois de aplicar a proposta').toEqual(before);
   });
 
-  // E49 — §9 regra 2; cenário 7.7, CE-04.
+  // E49 — §9 regra 2; cenário 7.9, CE-04.
   test('E49 @flow sem pricing.viewmargin a linha não aparece, a equipe aparece, e o pedido dá 403', async ({
     authApi,
     authPage,
@@ -232,8 +232,8 @@ test.describe('Fluxo 7.7 — Previsto no orçamento e escala atual', () => {
   });
 });
 
-// E49 — §9 regra 1; cenário 7.7, CE-05.
-twoTenantsTest('E49 @flow Fluxo 7.7 — a festa da empresa B dá 404 na A', async ({ apiA, apiB }) => {
+// E49 — §9 regra 1; cenário 7.9, CE-05.
+twoTenantsTest('E49 @flow Fluxo 7.9 — a festa da empresa B dá 404 na A', async ({ apiA, apiB }) => {
   twoTenantsTest.setTimeout(120_000);
   await setupCostAndLimits(apiB);
   const activity = await apiCreateActivity(apiB, { price: 50 });

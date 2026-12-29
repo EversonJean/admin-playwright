@@ -21,7 +21,7 @@ import { loginPortalCollaborator } from './setup-flows';
 import { addressAt } from './week-staffing';
 
 /**
- * Margem estimada contra a real das festas concluídas (12.6 e fluxo completo 43,
+ * Margem estimada contra a real das festas concluídas (12.7 e fluxo completo 47,
  * PLANO-PRECIFICACAO-DO-ORCAMENTO §8). Estimada = preço - equipe (R$ 250,00) -
  * bexigas (R$ 2,00 por criança) - imposto (6% do preço).
  */

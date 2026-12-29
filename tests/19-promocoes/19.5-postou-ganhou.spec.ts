@@ -21,16 +21,16 @@ import { setupAcceptedEvent, withSessionPage } from '../../helpers/setup-flows';
 import { enableWhatsAppFeaturesDirect } from '../../helpers/whatsapp-flow';
 
 /**
- * Fluxo: 18.5 — Postou, ganhou
- * Diagrama: docs/fluxos/negocio-18.5-postou-ganhou.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.5-postou-ganhou.md (CE-06)
+ * Fluxo: 19.5 — Postou, ganhou
+ * Diagrama: docs/fluxos/negocio-19.5-postou-ganhou.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.5-postou-ganhou.md (CE-06)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E89, revisão pós-entrega), §4.1 item 3a: a
  * festa de série fica de fora do convite em toda porta de entrada. Ao lado dela, uma festa
  * avulsa igual prova que cada porta estava aberta.
  */
 
-test.describe('Fluxo 18.5 — Postou, ganhou', () => {
+test.describe('Fluxo 19.5 — Postou, ganhou', () => {
   test('E89 @flow a completed party of a recurring budget is not invited to post: not on the panel, on the Portal, on the WhatsApp audience nor on the promoter notice', async ({
     authApi,
     authPage,

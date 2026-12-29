@@ -29,8 +29,8 @@ import { uniqueMobilePhone } from '../../helpers/test-data';
 
 /**
  * Fluxo completo: o cliente indica um amigo, o amigo fecha a festa, e quem indicou ganha
- * Diagrama: docs/fluxos/negocio-18.6-volte-sempre-e-indicacao.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.6-volte-sempre-e-indicacao.md (CF-03)
+ * Diagrama: docs/fluxos/negocio-19.6-volte-sempre-e-indicacao.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.6-volte-sempre-e-indicacao.md (CF-03)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E14), §4.2:
  * - item 3: o código e o link com `?ref=` ficam na ficha do cliente;
@@ -38,7 +38,7 @@ import { uniqueMobilePhone } from '../../helpers/test-data';
  *   "Recompensada", com o cupom pessoal de quem indicou e o aviso ao gestor.
  */
 
-test.describe('Fluxo completo 50 — indique e ganhe', () => {
+test.describe('Fluxo completo 54 — indique e ganhe', () => {
   test.describe.configure({ timeout: 300_000 });
 
   // O add-on antes de qualquer leitura da empresa (cache de entitlements, `tests/CLAUDE.md`).

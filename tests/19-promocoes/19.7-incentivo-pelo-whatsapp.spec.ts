@@ -52,9 +52,9 @@ import {
 } from '../../helpers/whatsapp-flow';
 
 /**
- * Fluxo: 18.7 — Incentivo pelo WhatsApp
- * Diagrama: docs/fluxos/negocio-18.7-incentivo-pelo-whatsapp.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.7-incentivo-pelo-whatsapp.md
+ * Fluxo: 19.7 — Incentivo pelo WhatsApp
+ * Diagrama: docs/fluxos/negocio-19.7-incentivo-pelo-whatsapp.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.7-incentivo-pelo-whatsapp.md
  * (CF-02 a CF-06, CE-08, CE-09, CE-10)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E61 a E64 e E91), §4.3 e "Revisão pós-entrega":
@@ -105,7 +105,7 @@ async function openClientCoupons(page: Page, clientId: string): Promise<void> {
   await page.getByRole('tab', { name: CLIENT_COUPONS_TAB, exact: true }).click({ timeout: 45_000 });
 }
 
-test.describe('Fluxo 18.7 — Incentivo pelo WhatsApp', () => {
+test.describe('Fluxo 19.7 — Incentivo pelo WhatsApp', () => {
   test.describe.configure({ timeout: 300_000 });
 
   // Os add-ons antes de qualquer leitura da empresa (cache de entitlements, `tests/CLAUDE.md`).

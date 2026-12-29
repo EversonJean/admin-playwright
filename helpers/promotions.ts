@@ -22,7 +22,7 @@ import { uniqueMobilePhone } from './test-data';
 /**
  * Promoções, cupons e resgates (PLANO-PROMOCOES-E-INCENTIVOS, fluxos 18.x): criar
  * a promoção, emitir e envelhecer cupom, aplicar no orçamento, e os gestos das
- * telas. A massa `seeds/flows/18-promotions.ts` usa as mesmas chamadas.
+ * telas. A massa `seeds/flows/19-promotions.ts` usa as mesmas chamadas.
  */
 
 // ───────────────────────── API: promoção ─────────────────────────
@@ -56,7 +56,7 @@ export interface PromotionInput {
   validUntil: string | null;
   slotsTotal: number | null;
   showRemainingSlots?: boolean;
-  /** O modelo de WhatsApp de cada mensagem (18.7). */
+  /** O modelo de WhatsApp de cada mensagem (19.7). */
   messageTemplates?: Array<{ purpose: string; templateId: string }>;
 }
 
@@ -264,7 +264,7 @@ export interface PaymentTemplateInput {
   installments: Array<{ label: string; percentage: number; dueRule: 'OnAcceptance' | 'DaysBeforeEvent'; dueDays?: number }>;
 }
 
-/** Os dois modelos de pagamento do 18.17: o padrão da empresa e o que dá o desconto. */
+/** Os dois modelos de pagamento do 19.17: o padrão da empresa e o que dá o desconto. */
 export const PAYMENT_TEMPLATES = {
   threeTimes: {
     name: 'Em 3 vezes',

@@ -18,7 +18,7 @@ import { brDate, dayPlus, VENUES } from '../lib/random';
 import { games, noteGames, repertoireSlot } from './02-catalog';
 import { repertoireParties } from './06-events';
 import { dayOfWeekName } from './09-contracts';
-import { completeDaysAgo, createPromotion, partyWithInstallments, publicAddress } from './18-promotions';
+import { completeDaysAgo, createPromotion, partyWithInstallments, publicAddress } from './19-promotions';
 
 /**
  * Etapa 295 (13.10): três festas de HOJE com o checkout ligado, cada uma com
@@ -215,9 +215,9 @@ async function repertoireOnTheDay(lot: Lot): Promise<void> {
   }
 }
 
-// ───────────── Etapa 426 (fluxo 13.13) — a promoção no fim da festa ─────────────
+// ───────────── Etapa 426 (fluxo 13.18) — a promoção no fim da festa ─────────────
 
-/** As duas promoções do 13.13. Com 10 dias de espera, a rodada da manhã não emite antes do teste. */
+/** As duas promoções do 13.18. Com 10 dias de espera, a rodada da manhã não emite antes do teste. */
 async function endOfPartyPromotions(lot: Lot): Promise<void> {
   const base = {
     benefit: { type: 'FixedAmount', amount: 100 },
@@ -246,7 +246,7 @@ async function endOfPartyPromotions(lot: Lot): Promise<void> {
 }
 
 /**
- * As 6 festas do 13.13. As realizadas nascem no futuro, cada uma num dia, para a equipe ser
+ * As 6 festas do 13.18. As realizadas nascem no futuro, cada uma num dia, para a equipe ser
  * escalada sem conflito, e só depois a data e a conclusão são movidas para ontem.
  */
 async function endOfPartyParties(lot: Lot): Promise<void> {
@@ -358,7 +358,7 @@ export const portalSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '13.13',
+    flow: '13.18',
     summary: 'a empresa com endereço público definido; 2 promoções ativas de R$ 100,00: "Cupom de volta", "Volte sempre" automática, e "Poste e ganhe cupom", "Postou, ganhou"; 6 festas: a 1 de hoje, em andamento, e as outras realizadas ontem: a 2 e a 3 com o mesmo líder da 1, a 4 com um colaborador que ainda não respondeu à escala, a 5 comunitária e a 6 vendida por parceiro; e 3 colaboradores com acesso ao Portal: o líder, o que não respondeu e um que não está em nenhuma dessas festas.',
     run: async (lot) => {
       noteCompany(lot);

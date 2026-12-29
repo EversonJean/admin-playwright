@@ -81,17 +81,17 @@ import { Lot } from '../lib/lot';
 import { noteClients, noteCompany, noteNamed, notePackages, notePartners, noteRoleUsers } from '../lib/notes';
 import { brDate, dayPlus, randomPeople } from '../lib/random';
 
-/** Cinco nomes deste tamanho mais o complemento de 1000 passam do teto do regulamento (18.1/CE-11). */
+/** Cinco nomes deste tamanho mais o complemento de 1000 passam do teto do regulamento (19.1/CE-11). */
 const LONG_NAME_LENGTH = 200;
 const LONG_NAME_PACKAGES = 5;
 
-/** A promoção do 18.1 que nasce com cupom emitido (18.1/CE-05). */
+/** A promoção do 19.1 que nasce com cupom emitido (19.1/CE-05). */
 const WELCOME_PROMOTION = 'Boas-vindas';
 
 /** A promoção da massa: o corpo da API, se nasce ativa e a frase do relatório do lote. */
 type PromotionSheet = PromotionInput & { activate: boolean; detail: string };
 
-/** As promoções do 18.1, na forma do `SavePromotionDto`: três ativas e três rascunhos. */
+/** As promoções do 19.1, na forma do `SavePromotionDto`: três ativas e três rascunhos. */
 function promotionSheets(): PromotionSheet[] {
   const nextSeason = dayPlus(180);
   const welcomeEnd = dayPlus(90);
@@ -168,7 +168,7 @@ function promotionSheets(): PromotionSheet[] {
   ];
 }
 
-/** As promoções do 18.2, todas ativas: uma de anúncio, duas da equipe e uma por regra, que não aceita cupom. */
+/** As promoções do 19.2, todas ativas: uma de anúncio, duas da equipe e uma por regra, que não aceita cupom. */
 function couponPromotionSheets(): PromotionSheet[] {
   const adEnd = dayPlus(90);
   const base = { validFrom: dayPlus(0), validUntil: null, slotsTotal: null, activate: true };
@@ -216,7 +216,7 @@ export async function publicAddress(lot: Lot): Promise<CompanyAddressView> {
   return company.subdomain ? company : apiSetCompanySubdomain(lot.api, uniqueCompanyAddress('cupons'));
 }
 
-/** O cupom de cada cliente do 18.2: não informado, informado e perto de vencer, e vencido. */
+/** O cupom de cada cliente do 19.2: não informado, informado e perto de vencer, e vencido. */
 async function thankYouCoupons(lot: Lot, promotionId: string): Promise<void> {
   const [first, second, third] = await clients(lot);
   const soon = dayPlus(10);
@@ -267,7 +267,7 @@ async function createPromotionsWithCodes(lot: Lot, sheets: CodedPromotionSheet[]
   }
 }
 
-/** As promoções do 18.3, todas ativas, com o código público de cada uma (sem código: por regra ou pessoal). */
+/** As promoções do 19.3, todas ativas, com o código público de cada uma (sem código: por regra ou pessoal). */
 function budgetPromotionSheets(): CodedPromotionSheet[] {
   const start = dayPlus(20);
   const base = { validFrom: dayPlus(0), validUntil: null, slotsTotal: null, activate: true };
@@ -321,10 +321,10 @@ function budgetPromotionSheets(): CodedPromotionSheet[] {
   ];
 }
 
-/** As atividades de R$ 50,00 e de R$ 20,00 por criança do 18.3 e do 18.4, com os níveis de colaborador. */
+/** As atividades de R$ 50,00 e de R$ 20,00 por criança do 19.3 e do 19.4, com os níveis de colaborador. */
 function budgetActivities(lot: Lot): Promise<{ regular: Named; cheap: Named }> {
   return lot.once('promotionBudgetsSetup', async () => {
-    // Os níveis dão o custo de R$ 250,00 da equipe, que o 18.3/CE-14 e o 18.4/CE-06 usam para o prejuízo.
+    // Os níveis dão o custo de R$ 250,00 da equipe, que o 19.3/CE-14 e o 19.4/CE-06 usam para o prejuízo.
     await apiCreateCollaboratorLevel(lot.api, { name: 'Júnior', order: 1, baseValue: 100, canLead: false });
     await apiCreateCollaboratorLevel(lot.api, { name: 'Pleno', order: 2, baseValue: 150, canLead: true });
     const names = { regular: `Oficina de R$ 50 ${lot.id}`, cheap: `Oficina de R$ 20 ${lot.id}` };
@@ -335,7 +335,7 @@ function budgetActivities(lot: Lot): Promise<{ regular: Named; cheap: Named }> {
   });
 }
 
-/** Os 9 rascunhos do 18.3: R$ 50,00 ou R$ 20,00 por criança, 20 crianças, equipe sem cobrança. */
+/** Os 9 rascunhos do 19.3: R$ 50,00 ou R$ 20,00 por criança, 20 crianças, equipe sem cobrança. */
 async function promotionBudgets(lot: Lot): Promise<SeededBudget[]> {
   const [first, second, third] = await clients(lot);
   const [salon] = await partners(lot);
@@ -373,7 +373,7 @@ async function promotionBudgets(lot: Lot): Promise<SeededBudget[]> {
   return budgets;
 }
 
-/** As promoções do 18.4, todas ativas; códigos diferentes dos do 18.3, porque o código é único na empresa. */
+/** As promoções do 19.4, todas ativas; códigos diferentes dos do 19.3, porque o código é único na empresa. */
 function clientCouponSheets(): CodedPromotionSheet[] {
   const base = { kind: 'Advertised' as const, validFrom: dayPlus(0), validUntil: null, slotsTotal: null, activate: true };
   const fixed = { type: 'FixedAmount', amount: 100 };
@@ -414,7 +414,7 @@ function clientCouponSheets(): CodedPromotionSheet[] {
   ];
 }
 
-/** Os 6 orçamentos enviados do 18.4, de R$ 1.000,00 e 20 crianças, e o rascunho que ocupa a vaga do ULTIMAVAGA. */
+/** Os 6 orçamentos enviados do 19.4, de R$ 1.000,00 e 20 crianças, e o rascunho que ocupa a vaga do ULTIMAVAGA. */
 async function clientCouponBudgets(lot: Lot): Promise<{ sent: SentBudget[]; holder: SeededBudget }> {
   const [first, second, third] = await clients(lot);
   const { regular } = await budgetActivities(lot);
@@ -480,7 +480,7 @@ async function leadsWithCoupon(lot: Lot): Promise<void> {
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const WEEKDAY_LABELS = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
 
-/** Prazo para enviar o post nas promoções do 18.5: longo, para a massa servir por semanas. */
+/** Prazo para enviar o post nas promoções do 19.5: longo, para a massa servir por semanas. */
 const POST_WINDOW_DAYS = 30;
 
 interface SocialPostPromotions {
@@ -490,7 +490,7 @@ interface SocialPostPromotions {
   onePerClient: string;
 }
 
-/** As quatro promoções "Postou, ganhou" do 18.5, todas ativas e de R$ 100,00. */
+/** As quatro promoções "Postou, ganhou" do 19.5, todas ativas e de R$ 100,00. */
 async function socialPostPromotions(lot: Lot): Promise<SocialPostPromotions> {
   // As festas realizadas da massa são de 1 a 5 dias atrás: nenhuma cai no dia da semana de hoje.
   const weekday = new Date(`${dayPlus(0)}T12:00:00Z`).getUTCDay();
@@ -557,7 +557,7 @@ export async function partyWithInstallments(
   return setupPartyWithInstallments(lot.api, { clientId, activityId: regular.id, dayPlus, ...options });
 }
 
-/** As 16 festas do 18.5 e a participação de cada uma, no estado em que os cenários começam. */
+/** As 16 festas do 19.5 e a participação de cada uma, no estado em que os cenários começam. */
 async function socialPostParties(lot: Lot, promotions: SocialPostPromotions): Promise<void> {
   const [first, second, third] = await clients(lot);
   const [salon] = await partners(lot);
@@ -631,10 +631,10 @@ async function socialPostParties(lot: Lot, promotions: SocialPostPromotions): Pr
   note(first!.name, dayPlus(-5), 'realizada · festa de série, de um orçamento que se repete');
 }
 
-/** Dias depois da festa em que o "Volte sempre" do 18.6 libera o cupom: longe das festas do 18.5. */
+/** Dias depois da festa em que o "Volte sempre" do 19.6 libera o cupom: longe das festas do 19.5. */
 const RETURN_AFTER_DAYS = 10;
 
-/** As 8 festas do 18.6: quatro com direito ao cupom e quatro que ficam de fora. */
+/** As 8 festas do 19.6: quatro com direito ao cupom e quatro que ficam de fora. */
 async function returnParties(lot: Lot): Promise<void> {
   const [first, second, third] = await clients(lot);
   const [salon] = await partners(lot);
@@ -664,7 +664,7 @@ async function returnParties(lot: Lot): Promise<void> {
   note(salon!.name, RETURN_AFTER_DAYS, 'venda via parceiro');
 }
 
-/** As duas "Volte sempre" do 18.6. Depois das festas: o ciclo que avisa e emite passa uma vez por dia. */
+/** As duas "Volte sempre" do 19.6. Depois das festas: o ciclo que avisa e emite passa uma vez por dia. */
 async function returnPromotions(lot: Lot): Promise<void> {
   const base = {
     kind: 'PostEventReturn' as const,
@@ -706,7 +706,7 @@ async function plainBudget(lot: Lot, clientId: string, eventDate: string, input:
   return id;
 }
 
-/** A "Indique e ganhe" do 18.6: três leads indicados, quatro amigos com orçamento e um cliente sem indicação. */
+/** A "Indique e ganhe" do 19.6: três leads indicados, quatro amigos com orçamento e um cliente sem indicação. */
 async function referrals(lot: Lot): Promise<void> {
   const [first, second, third] = await clients(lot);
   await createPromotion(lot, {
@@ -765,7 +765,7 @@ async function referrals(lot: Lot): Promise<void> {
   noteDraft('Orçamento sem indicação', `${first!.name}, o Cliente 1`, await plainBudget(lot, first!.id, nextWeekday(51, 6)));
 }
 
-/** Festas do 18.7 que recebem a oferta: 5 dias atrás. As de quem deu nota 9 ou 10 ficam fora dos "últimos 10 dias". */
+/** Festas do 19.7 que recebem a oferta: 5 dias atrás. As de quem deu nota 9 ou 10 ficam fora dos "últimos 10 dias". */
 const OFFER_PARTY_DAYS_AGO = 5;
 const PROMOTER_PARTY_DAYS_AGO = 20;
 
@@ -776,7 +776,7 @@ interface MessageTemplates {
   birthday: string;
 }
 
-/** Os modelos do 18.7. O catálogo é da plataforma: o nome leva o lote, e o vínculo é só da empresa dele. */
+/** Os modelos do 19.7. O catálogo é da plataforma: o nome leva o lote, e o vínculo é só da empresa dele. */
 async function messageTemplates(lot: Lot): Promise<MessageTemplates> {
   await whatsappChannel(lot);
   const create = (template: MarketingTemplate, detail: string): string => {
@@ -806,7 +806,7 @@ async function messageTemplates(lot: Lot): Promise<MessageTemplates> {
   return templates;
 }
 
-/** As promoções do 18.7; devolve o id de cada uma pelo nome. */
+/** As promoções do 19.7; devolve o id de cada uma pelo nome. */
 async function messagePromotions(lot: Lot, templates: MessageTemplates): Promise<Map<string, string>> {
   const base = { validFrom: dayPlus(-60), validUntil: null, slotsTotal: null, activate: true };
   const fixed = { type: 'FixedAmount', amount: 100 };
@@ -845,7 +845,7 @@ async function messagePromotions(lot: Lot, templates: MessageTemplates): Promise
   return ids;
 }
 
-/** Clientes próprios do 18.7: quem recebe uma mensagem fica 30 dias sem poder receber outra. */
+/** Clientes próprios do 19.7: quem recebe uma mensagem fica 30 dias sem poder receber outra. */
 async function messageClients(lot: Lot, tag: string, count: number): Promise<SeededClient[]> {
   const created: SeededClient[] = [];
   for (const person of randomPeople(lot.rng, lot.id, count, tag)) {
@@ -926,7 +926,7 @@ async function birthdaysAndComplaints(lot: Lot): Promise<void> {
   }
 }
 
-/** Todo o 18.7. A Voz do cliente vem antes das respostas: sem ela, o aviso não é criado. */
+/** Todo o 19.7. A Voz do cliente vem antes das respostas: sem ela, o aviso não é criado. */
 async function whatsAppIncentive(lot: Lot): Promise<void> {
   await feature(lot, 'feature_ai');
   await publicAddress(lot);
@@ -957,7 +957,7 @@ function dayOfMonth(day: number, monthOffset: 0 | 1 = 0): string {
   return new Date(Date.UTC(year!, month! - 1 + monthOffset, day)).toISOString().slice(0, 10);
 }
 
-/** As promoções do 18.8 que têm festa ou nenhum uso; devolve o id de cada uma, pelo nome. */
+/** As promoções do 19.8 que têm festa ou nenhum uso; devolve o id de cada uma, pelo nome. */
 async function resultPromotions(lot: Lot): Promise<Map<string, string>> {
   const base = { validFrom: dayPlus(-60), validUntil: null, slotsTotal: null, activate: true };
   const sheets: PromotionSheet[] = [
@@ -994,7 +994,7 @@ async function resultPromotions(lot: Lot): Promise<Map<string, string>> {
   return ids;
 }
 
-/** As 5 festas e os 3 orçamentos do 18.8, todos de R$ 1.000,00 antes do desconto. */
+/** As 5 festas e os 3 orçamentos do 19.8, todos de R$ 1.000,00 antes do desconto. */
 async function resultParties(lot: Lot, promotions: Map<string, string>): Promise<void> {
   const [first, second, third] = await clients(lot);
   const advertised = promotions.get('Anúncio de aniversário')!;
@@ -1044,7 +1044,7 @@ async function resultParties(lot: Lot, promotions: Map<string, string>): Promise
   lot.note('Orçamento em rascunho', `${first!.name} · cupom ANIVERINSTA, nunca enviado`);
 }
 
-/** Três de cada pendência do 18.8: cupom não informado, cupom informado perto de vencer, post para conferir e festa com direito ao cupom. */
+/** Três de cada pendência do 19.8: cupom não informado, cupom informado perto de vencer, post para conferir e festa com direito ao cupom. */
 async function resultPending(lot: Lot): Promise<void> {
   const base = { validFrom: dayPlus(-60), validUntil: null, slotsTotal: null, activate: true };
   const team = { ...base, kind: 'Manual' as const, benefit: { type: 'FixedAmount', amount: 100 } };
@@ -1075,7 +1075,7 @@ async function resultPending(lot: Lot): Promise<void> {
     );
   }
 
-  // Depois das festas, como no 18.6.
+  // Depois das festas, como no 19.6.
   await createPromotion(lot, {
     ...base,
     name: 'Cupom de retorno',
@@ -1087,7 +1087,7 @@ async function resultPending(lot: Lot): Promise<void> {
   });
 }
 
-/** Nenhum perfil do sistema vê o Painel sem ver as promoções: o do 18.8/CE-02 é só deste lote. */
+/** Nenhum perfil do sistema vê o Painel sem ver as promoções: o do 19.8/CE-02 é só deste lote. */
 function loginWithoutPromotions(lot: Lot): void {
   const role = createRoleWithoutPermissionsDirect(['promotions.read', 'promotions.manage']);
   const user = seedUserWithRoleDirect({ tenantId: lot.company.tenantId, role, emailPrefix: `sem.promocoes.${lot.id}` });
@@ -1101,7 +1101,7 @@ async function createPaymentTemplate(lot: Lot, input: PaymentTemplateInput, deta
   return id;
 }
 
-/** Os modelos de pagamento, as duas promoções por regra e os 6 rascunhos de R$ 1.000,00 do 18.17. */
+/** Os modelos de pagamento, as duas promoções por regra e os 6 rascunhos de R$ 1.000,00 do 19.17. */
 async function paymentAndJointPartyBudgets(lot: Lot): Promise<void> {
   await createPaymentTemplate(
     lot,
@@ -1153,7 +1153,7 @@ async function paymentAndJointPartyBudgets(lot: Lot): Promise<void> {
 
 export const promotionSeeds: FlowSeed[] = [
   {
-    flow: '18.1',
+    flow: '19.1',
     summary: '6 promoções: 3 ativas ("Reserva antecipada", 10% com 20 vagas; "Volte sempre", R$ 100,00 sem limite de vagas; e "Boas-vindas", 5% com 50 vagas, já com o cupom BOASVINDAS emitido) e 3 em rascunho ("Brinde da equipe", com brinde; "Queima de agenda", de 30%, acima do limite de 20% da empresa; e "Promoção que passou", com a validade vencida); 3 pacotes, mais 5 com nome de 200 letras para o regulamento longo; e um usuário de cada perfil.',
     run: async (lot) => {
       noteCompany(lot);
@@ -1175,7 +1175,7 @@ export const promotionSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '18.2',
+    flow: '19.2',
     summary: 'a empresa com endereço público definido; 4 promoções ativas ("Dia das Crianças", de anúncio, 15%; "Cupom de agradecimento", R$ 100,00, e "Pedido de desculpas", R$ 150,00, concedidas pela equipe; e "Volte sempre", por regra, que não aceita cupom); o código público FESTA-PANFLETO; 3 clientes com celular, cada um com um "Cupom de agradecimento": um emitido há 3 dias e não informado, um informado que vence em 10 dias e um vencido; e um usuário de cada perfil.',
     run: async (lot) => {
       noteCompany(lot);
@@ -1191,7 +1191,7 @@ export const promotionSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '18.3',
+    flow: '19.3',
     summary: '12 promoções ativas: "Festa na semana", por regra, 15% de terça a quinta; "Pedido de desculpas", R$ 150,00, com um cupom pessoal do Cliente 1; e dez de anúncio, cada uma com o seu código (FESTA100, SEMANA100, DOCE, VAGAUNICA, UMAPORDIA, PRIMEIRA, FESTAGRANDE, TEMPORADA, VENCIDO e PRAZO); 9 orçamentos em rascunho, com 20 crianças e 2 pessoas na festa sem cobrança: o 1 e o 2 de quarta-feira, o 3 e o 9 de sábado, de R$ 1.000,00; o 4 de R$ 400,00, no mesmo sábado do 3; o 5 comunitário; o 6 via parceiro; o 7 semanal; o 8 com o cupom PRAZO e a reserva vencida; uma festa do Cliente 3 já fechada; os níveis "Pleno" (R$ 150,00) e "Júnior" (R$ 100,00); e um usuário de cada perfil.',
     run: async (lot) => {
       noteCompany(lot);
@@ -1216,7 +1216,7 @@ export const promotionSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '18.4',
+    flow: '19.4',
     summary: 'a empresa com o add-on de leads e endereço público definido; 7 promoções ativas: seis de anúncio, cada uma com o seu código (DIADASCRIANCAS, 15%, com 20 vagas mostradas ao cliente; ULTIMAVAGA, com a única vaga já ocupada; ACIMADE1500, a partir de R$ 1.500,00; MEIODASEMANA, só de terça a quinta; QUASEGRATIS, de R$ 900,00, que dá prejuízo; e MESPASSADO, vencido ontem) e uma da equipe, com um cupom pessoal de R$ 150,00 do Cliente 1; 3 leads com cupom informado (DIADASCRIANCAS, ULTIMAVAGA e ACIMADE1500); 6 orçamentos enviados de R$ 1.000,00, com o link do cliente: 1, 2 e 3 sem promoção, 4 com o MEIODASEMANA aplicado pela equipe, 5 com a validade vencida e 6 comunitário; um rascunho que ocupa a vaga do ULTIMAVAGA; e os níveis "Pleno" (R$ 150,00) e "Júnior" (R$ 100,00).',
     run: async (lot) => {
       noteCompany(lot);
@@ -1233,7 +1233,7 @@ export const promotionSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '18.5',
+    flow: '19.5',
     summary: '4 promoções "Postou, ganhou" ativas, de R$ 100,00 e 30 dias para enviar o post: "Poste e ganhe cupom", "Poste e abata a parcela", "Poste a festa do dia certo" (na parcela, só para um dia da semana em que nenhuma festa da massa caiu) e "Um post por cliente" (o Cliente 3 já ganhou); 16 festas de R$ 1.000,00: 1, 2 e 3 realizadas e sem convite; 4, 5, 6 e 7 com participação para conferir (a 4 com link, @ e print; a 6 quitada); 8, 9 e 10 convidadas, com o link de cada uma (o da 9 com o prazo vencido ontem); 11 aprovada com cupom; 12 agendada; 13 comunitária; 14 vendida por parceiro; 15 realizada há 40 dias; e 16 realizada, de um orçamento que se repete; e um usuário de cada perfil.',
     run: async (lot) => {
       noteCompany(lot);
@@ -1244,7 +1244,7 @@ export const promotionSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '18.6',
+    flow: '19.6',
     summary: 'a empresa com o add-on de leads e endereço público definido; 3 promoções ativas: "Cupom de retorno", R$ 100,00, e "Retorno automático", R$ 50,00, as duas "Volte sempre" que liberam o cupom 10 dias depois da festa; e "Traga um amigo", "Indique e ganhe", com R$ 100,00 para quem indica, um por cliente, e R$ 80,00 para o amigo; 8 festas realizadas: 1, 2, 3 e 4 com direito ao cupom (a 2 e a 4 do mesmo cliente), 5 recente demais, 6 antiga demais, 7 comunitária e 8 vendida por parceiro; o código de indicação de 3 clientes e o link do Cliente 1; 3 leads indicados pelo Cliente 2; 4 amigos indicados com orçamento de R$ 1.000,00: o 1 já fechado, com o cupom do Cliente 3 emitido, e o 2, o 3 (semanal, com 3 datas) e o 4 em rascunho; um orçamento do Cliente 1, sem indicação; e um usuário de cada perfil.',
     run: async (lot) => {
       noteCompany(lot);
@@ -1259,7 +1259,7 @@ export const promotionSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '18.7',
+    flow: '19.7',
     summary: 'a empresa com o WhatsApp conectado (número de teste; os envios saem pelo simulador da stack de e2e), IA, endereço público, link do Google e a Voz do cliente e a "Festa de novo" ligadas; 7 modelos de mensagem de Marketing, três deles feitos para as recusas; 8 promoções ativas: "Volte a festejar", "Cupom de agradecimento", "Poste e ganhe cupom", "Aniversário com cupom", "Pedido de desculpas", "Oferta sem modelo", "Oferta sem data de fim" e "Oferta do mês que vem"; 3 clientes com festa há 5 dias que podem receber e 4 que ficam fora (pediu SAIR, não quer convites, já recebeu divulgação e sem telefone); 3 clientes com cupom não informado; 3 clientes com nota 10 e conversa aberta por 24 horas; 3 campanhas de aniversário para aprovar e 3 retornos negativos dos mesmos clientes, um deles com conversa sem nota; duas outras empresas, sem WhatsApp; e um usuário de cada perfil.',
     run: async (lot) => {
       noteCompany(lot);
@@ -1270,7 +1270,7 @@ export const promotionSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '18.8',
+    flow: '19.8',
     summary: '7 promoções ativas: "Anúncio de aniversário", R$ 100,00 e 20 vagas, com os códigos ANIVERINSTA (canal Instagram) e ANIVERPANFLETO (canal Panfleto); "Doce para quem reserva cedo", por regra, com brinde; "Volta às aulas", sem nenhum uso; "Cupom de agradecimento", "Pedido de desculpas", "Poste e ganhe cupom" e "Cupom de retorno", que trazem as pendências; 5 festas fechadas com promoção, de R$ 1.000,00 antes do desconto: a 1, a 2, a 4 (cancelada) e a 5 (brinde) no mês da carga, nos dias 10, 15, 20 e 18, e a 3 no dia 10 do mês seguinte; 3 orçamentos com o cupom do anúncio: um recusado, um enviado e um rascunho; 3 cupons não informados; 3 cupons informados que vencem em 10 dias; 3 festas realizadas há 10 dias, cada uma com um post para conferir e com direito ao cupom do "Volte sempre"; e o login de uma pessoa sem acesso a Promoções.',
     run: async (lot) => {
       noteCompany(lot);
@@ -1281,7 +1281,7 @@ export const promotionSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '18.17',
+    flow: '19.17',
     summary: '2 modelos de pagamento: "Em 3 vezes", o padrão da empresa, e "À vista no Pix", com uma parcela só; 2 promoções ativas por regra, com 20 vagas: "Pague à vista", R$ 100,00 para quem usa "À vista no Pix", e "Festa em dupla", 10% para a festa conjunta; 6 orçamentos em rascunho, de R$ 1.000,00, aos sábados, no modelo padrão e sem a marca de festa conjunta: o 1 e o 4 do Cliente 1, o 2 e o 5 do Cliente 2, o 3 e o 6 do Cliente 3; e um usuário de cada perfil.',
     run: async (lot) => {
       noteCompany(lot);

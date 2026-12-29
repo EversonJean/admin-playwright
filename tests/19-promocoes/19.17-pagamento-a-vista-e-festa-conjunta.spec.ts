@@ -34,9 +34,9 @@ import { fakeCpf } from '../../helpers/test-data';
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 18.17 — Pagamento à vista e festa conjunta
- * Diagrama: docs/fluxos/negocio-18.17-pagamento-a-vista-e-festa-conjunta.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.17-pagamento-a-vista-e-festa-conjunta.md
+ * Fluxo: 19.17 — Pagamento à vista e festa conjunta
+ * Diagrama: docs/fluxos/negocio-19.17-pagamento-a-vista-e-festa-conjunta.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.17-pagamento-a-vista-e-festa-conjunta.md
  * (CF-01, CF-02, CF-03, CE-01, CE-02, CE-08, CE-09)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E74 a E77), §4.5:
@@ -139,7 +139,7 @@ async function expectSingleInstallment(page: Page, eventId: string): Promise<voi
   await expect(rows).toContainText('R$ 900,00');
 }
 
-test.describe('Fluxo 18.17 — Pagamento à vista e festa conjunta', () => {
+test.describe('Fluxo 19.17 — Pagamento à vista e festa conjunta', () => {
   test.describe.configure({ timeout: 300_000 });
 
   test.beforeEach(async ({ authApi }) => {

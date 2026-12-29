@@ -29,9 +29,9 @@ import { uniqueMobilePhone } from '../../helpers/test-data';
 
 /**
  * Fluxo completo: cupom informado ao cliente e a validade dele
- * Diagrama: docs/fluxos/negocio-18.2-cupons.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.2-cupons.md
- * (CF-03, CF-04, CE-07, CE-13, CE-14) e 18.3/CE-10
+ * Diagrama: docs/fluxos/negocio-19.2-cupons.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.2-cupons.md
+ * (CF-03, CF-04, CE-07, CE-13, CE-14) e 19.3/CE-10
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E7a, E7b e E23):
  * - §2.2.1: validade escolhida na emissão, prorrogar, reativar o vencido, e encurtar
@@ -48,7 +48,7 @@ const GIFT_TO_CLIENT = promotionInput({
   benefit: { type: 'FixedAmount', amount: 150 },
 });
 
-test.describe('Fluxo completo 48 — cupom informado e validade', () => {
+test.describe('Fluxo completo 52 — cupom informado e validade', () => {
   test.describe.configure({ timeout: 300_000 });
 
   test.beforeEach(async ({ authApi }) => {

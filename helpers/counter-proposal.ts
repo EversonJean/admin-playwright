@@ -7,7 +7,7 @@ import { uniqueSuffix } from './rain-plan';
 import { assertOk, readJson } from './response';
 
 /**
- * Contraproposta depois da recusa por preço (fluxo 5.20 e fluxo completo 44,
+ * Contraproposta depois da recusa por preço (fluxo 5.20 e fluxo completo 48,
  * PLANO-PRECIFICACAO-DO-ORCAMENTO §12): o orçamento 1 da massa do 5.20, com as
  * cinco trocas da tabela do CF-01 de lá, e os gestos do cartão.
  */

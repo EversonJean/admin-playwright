@@ -11,9 +11,9 @@ import { storedPhoneDirect } from './promotions';
 import { fakeMessagesTo, toE164Br, uid } from './whatsapp-flow';
 
 /**
- * Incentivo pelo WhatsApp (PLANO-PROMOCOES-E-INCENTIVOS §4.3, fluxo 18.7): os modelos de
+ * Incentivo pelo WhatsApp (PLANO-PROMOCOES-E-INCENTIVOS §4.3, fluxo 19.7): os modelos de
  * mensagem, o retorno negativo da Voz do cliente e os gestos da aba "Envios".
- * A massa `seeds/flows/18-promotions.ts` usa os mesmos modelos.
+ * A massa `seeds/flows/19-promotions.ts` usa os mesmos modelos.
  */
 
 /** Um modelo de Marketing: as variáveis vão na ordem dos `{{n}}` do corpo. */

@@ -26,16 +26,16 @@ import { fakeCpf } from '../../helpers/test-data';
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo: 18.2 — Cupons
- * Diagrama: docs/fluxos/negocio-18.2-cupons.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.2-cupons.md (CF-08)
+ * Fluxo: 19.2 — Cupons
+ * Diagrama: docs/fluxos/negocio-19.2-cupons.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.2-cupons.md (CF-08)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E87, revisão pós-entrega):
  * - §2.5, invariante 4 do cupom e regra 1 do resgate: prorrogar, pausar e cancelar o
  *   cupom reservado só barram reserva nova; a proposta mantém o desconto até o aceite.
  */
 
-test.describe('Fluxo 18.2 — Cupons', () => {
+test.describe('Fluxo 19.2 — Cupons', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

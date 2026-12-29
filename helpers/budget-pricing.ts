@@ -15,7 +15,7 @@ import { snack } from './ui';
 import { addressAt } from './week-staffing';
 
 /**
- * Preço do orçamento (PLANO-PRECIFICACAO-DO-ORCAMENTO, fluxos 5.13 a 5.19):
+ * Preço do orçamento (PLANO-PRECIFICACAO-DO-ORCAMENTO, fluxos 5.14 a 5.19, 5.21 e 5.22):
  * massa por API com números fixos (R$ por criança x 20 crianças), leitura dos
  * totais e os gestos da tela do orçamento.
  */

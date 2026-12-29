@@ -19,8 +19,8 @@ import { apiRunWorkerNow } from '../../helpers/workers';
 
 /**
  * Fluxo completo: dias depois da festa, o cliente ganha um cupom para voltar
- * Diagrama: docs/fluxos/negocio-18.6-volte-sempre-e-indicacao.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.6-volte-sempre-e-indicacao.md (CF-01, CE-13)
+ * Diagrama: docs/fluxos/negocio-19.6-volte-sempre-e-indicacao.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.6-volte-sempre-e-indicacao.md (CF-01, CE-13)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E55), §4.2:
  * - item 1: sem emissão automática, a rodada diária avisa "N clientes elegíveis"; uma vez
@@ -32,7 +32,7 @@ const test = mergeTests(authTest, superAdminTest);
 
 const DAYS_AFTER = 10;
 
-test.describe('Fluxo completo 51 — volte sempre', () => {
+test.describe('Fluxo completo 55 — volte sempre', () => {
   test.beforeEach(async ({ authApi }) => {
     await apiCompleteOnboarding(authApi);
   });

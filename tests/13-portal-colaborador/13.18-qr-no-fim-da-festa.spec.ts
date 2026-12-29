@@ -53,9 +53,9 @@ import { snack } from '../../helpers/ui';
 import { enableWhatsAppFeaturesDirect } from '../../helpers/whatsapp-flow';
 
 /**
- * Fluxo: 13.13 — QR da promoção no fim da festa
- * Diagrama: docs/fluxos/negocio-13.13-qr-no-fim-da-festa.mmd
- * Cenário: docs/cenarios-de-teste/13-portal-colaborador/13.13-qr-no-fim-da-festa.md
+ * Fluxo: 13.18 — QR da promoção no fim da festa
+ * Diagrama: docs/fluxos/negocio-13.18-qr-no-fim-da-festa.mmd
+ * Cenário: docs/cenarios-de-teste/13-portal-colaborador/13.18-qr-no-fim-da-festa.md
  * (CF-01, CF-02, CF-04, CE-01, CE-03 a CE-06, CE-08)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E80 a E83 e E88), §4.6 itens 1 e 4, §2.5 e
@@ -188,7 +188,7 @@ async function setupLedParty(
   return { eventId, clientId };
 }
 
-test.describe('Fluxo 13.13 — QR da promoção no fim da festa', () => {
+test.describe('Fluxo 13.18 — QR da promoção no fim da festa', () => {
   test.describe.configure({ timeout: 300_000 });
 
   // Os add-ons antes de qualquer leitura da empresa (cache de entitlements, `tests/CLAUDE.md`).

@@ -23,8 +23,8 @@ import { enableWhatsAppFeaturesDirect, fakeCallsMentioning, toE164Br } from '../
 
 /**
  * Fluxo completo: a oferta em lote pelo WhatsApp
- * Diagrama: docs/fluxos/negocio-18.7-incentivo-pelo-whatsapp.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.7-incentivo-pelo-whatsapp.md (CF-01, CE-06)
+ * Diagrama: docs/fluxos/negocio-19.7-incentivo-pelo-whatsapp.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.7-incentivo-pelo-whatsapp.md (CF-01, CE-06)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E15), §4.3:
  * - quem pediu SAIR e quem recebeu divulgação nos últimos 30 dias ficam de fora, com o
@@ -36,7 +36,7 @@ const STOPPED = 'O cliente pediu para não receber mensagens (SAIR).';
 const CAPPED = 'Este contato já recebeu uma mensagem de divulgação nos últimos 30 dias.';
 const HOOK = 'Sentimos a sua falta!';
 
-test.describe('Fluxo completo 52 — incentivo por WhatsApp', () => {
+test.describe('Fluxo completo 56 — incentivo por WhatsApp', () => {
   // O add-on antes de qualquer leitura da empresa (cache de entitlements, `tests/CLAUDE.md`).
   test.beforeEach(async ({ authApi, tenant }) => {
     enableWhatsAppFeaturesDirect(tenant.tenantId);

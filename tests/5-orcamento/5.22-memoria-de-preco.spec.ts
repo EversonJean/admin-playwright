@@ -30,8 +30,8 @@ import { snack } from '../../helpers/ui';
 import { digitsOf, enableWhatsAppFeaturesDirect, fakeMessagesTo, uniquePhoneE164 } from '../../helpers/whatsapp-flow';
 
 /**
- * Fluxo: 5.17 — Memória de preço do orçamento
- * Diagrama: docs/fluxos/negocio-5.17-memoria-de-preco.mmd
+ * Fluxo: 5.22 — Memória de preço do orçamento
+ * Diagrama: docs/fluxos/negocio-5.22-memoria-de-preco.mmd
  *
  * E8, E41, E42, E43 e E64 do registro e2e do PLANO-PRECIFICACAO-DO-ORCAMENTO (§7,
  * PO-E, Etapa 381). R$ 1.000,00 com 2 pessoas (R$ 250,00) e imposto de 6%: margem
@@ -55,10 +55,10 @@ async function setupWhatsAppDraft(authApi: Parameters<typeof apiCreateClient>[0]
   return { phone, budget };
 }
 
-test.describe('Fluxo 5.17 — Memória de preço do orçamento', () => {
+test.describe('Fluxo 5.22 — Memória de preço do orçamento', () => {
   test.describe.configure({ timeout: 180_000 });
 
-  // E8 — §7 back 1 a 3; cenário 5.17, CF-01 e CF-02.
+  // E8 — §7 back 1 a 3; cenário 5.22, CF-01 e CF-02.
   test('E8 @flow o orçamento mostra as festas anteriores do cliente, e a versão enviada mostra a margem do envio', async ({
     authApi,
     authPage,
@@ -115,7 +115,7 @@ test.describe('Fluxo 5.17 — Memória de preço do orçamento', () => {
     await expect(authPage.getByTestId('budget-version-margin-1')).toHaveText(SENT_MARGIN);
   });
 
-  // E41 — §7 back 4; cenário 5.17, CF-03.
+  // E41 — §7 back 4; cenário 5.22, CF-03.
   test('E41 @flow o rascunho enviado por WhatsApp ganha a versão com margem e piso; o envio recusado pelo provedor e o reenvio não gravam versão', async ({
     authApi,
     authPage,
@@ -159,7 +159,7 @@ test.describe('Fluxo 5.17 — Memória de preço do orçamento', () => {
     expect(versions[0]!.pricingFacts).toMatchObject({ marginAmount: 690, floorPrice: 265.96 });
   });
 
-  // E8 e E42 — §7 back 3; cenário 5.17, CE-03.
+  // E8 e E42 — §7 back 3; cenário 5.22, CE-03.
   test('E42 @flow sem pricing.viewmargin o histórico de versões vem sem margem nem piso', async ({
     authApi,
     tenant,
@@ -185,7 +185,7 @@ test.describe('Fluxo 5.17 — Memória de preço do orçamento', () => {
     });
   });
 
-  // E42 — §7 back 2 e regra 4; cenário 5.17, CE-02.
+  // E42 — §7 back 2 e regra 4; cenário 5.22, CE-02.
   test('E42 @flow sem events.read as festas anteriores ficam indisponíveis e o orçamento é salvo normalmente', async ({
     authApi,
     tenant,
@@ -213,7 +213,7 @@ test.describe('Fluxo 5.17 — Memória de preço do orçamento', () => {
     expect((await readJson<{ eventLocation: string }>(saved)).eventLocation).toBe('Chácara nova');
   });
 
-  // E43 — §7 back 1 e 3; cenário 5.17, CF-02.
+  // E43 — §7 back 1 e 3; cenário 5.22, CF-02.
   test('E43 @flow cada versão enviada guarda a margem do próprio envio, e a editada não tem margem', async ({
     authApi,
     authPage,
@@ -310,9 +310,9 @@ test.describe('Fluxo 5.17 — Memória de preço do orçamento', () => {
   });
 });
 
-// E42 — §7 regra 3; cenário 5.17, CE-05.
+// E42 — §7 regra 3; cenário 5.22, CE-05.
 twoTenantsTest(
-  'E42 @flow Fluxo 5.17 — o cliente da empresa B dá lista vazia na A',
+  'E42 @flow Fluxo 5.22 — o cliente da empresa B dá lista vazia na A',
   async ({ apiA, apiB }) => {
     twoTenantsTest.setTimeout(120_000);
     const activity = await apiCreateActivity(apiB, { price: 50 });

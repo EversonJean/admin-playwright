@@ -59,10 +59,10 @@ async function noteOnSiteRatings(lot: Lot): Promise<void> {
   lot.note('Plano sem IA', 'esta empresa tem o add-on de IA; para a empresa sem ele, carregue um lote só do 6.20 (npm run seed -- 6.20)');
 }
 
-/** Etapa 382 (fluxo 12.6): a 2,7 km da sede; a `VENUE_ON_MAP`, em Colombo, fica a 16,0 km. */
+/** Etapa 382 (fluxo 12.7): a 2,7 km da sede; a `VENUE_ON_MAP`, em Colombo, fica a 16,0 km. */
 const VENUE_NEARBY = { ...addressAt({ lat: -25.44, lng: -49.25 }, 'Jardim Botânico'), street: 'Rua do Salão' };
 
-/** Uma festa concluída do fluxo 12.6: pacote e kit de bexigas avulso, 2 pessoas sem cobrança, 1 bexiga de R$ 2,00 por criança. */
+/** Uma festa concluída do fluxo 12.7: pacote e kit de bexigas avulso, 2 pessoas sem cobrança, 1 bexiga de R$ 2,00 por criança. */
 interface MarginPartySpec {
   clientIndex: number;
   /** Omitido = a recreação avulsa no lugar do pacote. */
@@ -89,7 +89,7 @@ const MARGIN_PARTIES: MarginPartySpec[] = [
 ];
 
 /**
- * Etapa 382 (fluxo 12.6) — cinco festas concluídas. Cada uma nasce no futuro e é
+ * Etapa 382 (fluxo 12.7) — cinco festas concluídas. Cada uma nasce no futuro e é
  * concluída pela API (a baixa do material sai daí); o líder lança o material pelo
  * Portal, o Dono confirma e a data vai para o passado direto no banco. Todo
  * aceite congela a estimativa: a festa "sem estimativa" perde a dela por SQL.
@@ -236,7 +236,7 @@ export const dashboardSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '12.6',
+    flow: '12.7',
     summary: 'a sede no Centro de Curitiba, os níveis "Pleno" (R$ 150,00, lidera) e "Júnior" (R$ 100,00, não lidera), o "Pacote Essencial" (R$ 40,00 por criança), o "Pacote Completo" (R$ 70,00 por criança), o "Kit de bexigas" avulso (R$ 10,00 por criança, 1 bexiga de R$ 2,00 cada) e 5 festas concluídas, todas com 2 pessoas na equipe sem cobrança e o kit de bexigas ao lado do pacote: a 1, de 5 dias atrás, Essencial, 12 crianças, a 2,7 km, sem nada além do previsto; a 2, de 12 dias atrás, Essencial, 20 crianças, a 16,0 km, com despesa de R$ 80,00 e comissão de R$ 300,00; a 3, de 19 dias atrás, Completo, 30 crianças, a 16,0 km, com gorjeta de R$ 100,00 e 10 bexigas a mais; a 4, de 26 dias atrás, Completo, 20 crianças, sem ponto no mapa, com despesa de R$ 120,00 e sem conferência de material; a 5, de 40 dias atrás, 20 crianças, sem pacote (recreação e kit avulsos) e sem estimativa congelada.',
     run: noteMarginParties,
   },

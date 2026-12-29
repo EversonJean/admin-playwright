@@ -40,8 +40,8 @@ import { fakeCpf } from '../../helpers/test-data';
 
 /**
  * Fluxo completo: promoção e cupom no orçamento, pela equipe
- * Diagrama: docs/fluxos/negocio-18.3-promocao-no-orcamento.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.3-promocao-no-orcamento.md
+ * Diagrama: docs/fluxos/negocio-19.3-promocao-no-orcamento.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.3-promocao-no-orcamento.md
  * (CF-01, CF-02, CF-04, CF-05, CE-15, CE-16)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS §3.3 (PI-C; registro e2e E1, E2, E3, E19 e E27):
@@ -67,7 +67,7 @@ const WEEKDAY_PROMOTION = promotionInput({
   rule: { daysOfWeek: TUESDAY_TO_THURSDAY },
 });
 
-test.describe('Fluxo completo 45 — cupom no orçamento', () => {
+test.describe('Fluxo completo 49 — cupom no orçamento', () => {
   test.describe.configure({ timeout: 300_000 });
 
   test.beforeEach(async ({ authApi }) => {

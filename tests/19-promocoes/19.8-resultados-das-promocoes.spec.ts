@@ -23,9 +23,9 @@ import { apiErrorCodes } from '../../helpers/response';
 import { loginWithoutPermissions, withSessionPage } from '../../helpers/setup-flows';
 
 /**
- * Fluxo: 18.8 — Resultados das promoções
- * Diagrama: docs/fluxos/negocio-18.8-resultados-das-promocoes.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.8-resultados-das-promocoes.md
+ * Fluxo: 19.8 — Resultados das promoções
+ * Diagrama: docs/fluxos/negocio-19.8-resultados-das-promocoes.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.8-resultados-das-promocoes.md
  * (CF-01 a CF-06, CE-02, CE-03)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E68 a E71 e E84):
@@ -94,7 +94,7 @@ async function openChannelResults(page: Page): Promise<Locator> {
   return table;
 }
 
-test.describe('Fluxo 18.8 — Resultados das promoções', () => {
+test.describe('Fluxo 19.8 — Resultados das promoções', () => {
   test.describe.configure({ timeout: 300_000 });
 
   test.beforeEach(async ({ authApi }) => {

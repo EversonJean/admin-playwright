@@ -17,7 +17,7 @@ async function noteWeekend(lot: Lot): Promise<void> {
   await noteCollaborators(lot);
 }
 
-/** Etapa 383 (fluxo 7.7) — as pessoas do lote, pelo papel que o cenário cita; o cachê sai do nível, salvo o valor próprio. */
+/** Etapa 383 (fluxo 7.9) — as pessoas do lote, pelo papel que o cenário cita; o cachê sai do nível, salvo o valor próprio. */
 const TEAM_COST_PEOPLE = [
   { role: 'Líder Pleno', level: 'lead', detail: 'nível Pleno, R$ 150,00' },
   { role: 'Segundo Pleno', level: 'lead', detail: 'nível Pleno, R$ 150,00' },
@@ -29,7 +29,7 @@ const TEAM_COST_PEOPLE = [
 
 type TeamCostRole = (typeof TEAM_COST_PEOPLE)[number]['role'];
 
-/** Etapa 383 (fluxo 7.7) — 7 festas de 3 pessoas, cada uma num estado do previsto contra a escala atual. */
+/** Etapa 383 (fluxo 7.9) — 7 festas de 3 pessoas, cada uma num estado do previsto contra a escala atual. */
 async function noteTeamCostParties(lot: Lot): Promise<void> {
   const cs = await clients(lot);
   const activity = await apiCreateActivity(lot.api, { name: `Oficina de dança ${lot.id}`, price: 50 });
@@ -92,7 +92,7 @@ async function noteTeamCostParties(lot: Lot): Promise<void> {
   }
   await staffed('Festa 5 (fechada antes dos níveis)', beforeLevels, beforeLevelsId, ['Líder Pleno', 'Júnior', 'Segundo Pleno']);
 
-  // O aceite sempre congela a estimativa: a festa sem ela só existe tirando a linha do banco (como no 12.6).
+  // O aceite sempre congela a estimativa: a festa sem ela só existe tirando a linha do banco (como no 12.7).
   const unfrozen = party(5);
   const unfrozenId = await closedParty(lot, unfrozen);
   execSql(`DELETE FROM "EventCostSnapshots" WHERE "EventId" = '${unfrozenId.replace(/'/g, "''")}';`);
@@ -147,7 +147,7 @@ export const staffingSeeds: FlowSeed[] = [
     run: noteWeekend,
   },
   {
-    flow: '7.7',
+    flow: '7.9',
     summary: 'os níveis "Pleno" (R$ 150,00, lidera) e "Júnior" (R$ 100,00, não lidera), 6 colaboradores (dois Plenos, dois Júniores, um Júnior com valor próprio de R$ 60,00 e um sem nível e sem valor) e 7 festas agendadas de R$ 1.000,00, com 20 crianças e 3 pessoas na equipe: a 1 completa; a 2 com 2 escalados; a 3 com a pessoa sem valor; a 4 sem ninguém; a 5 fechada antes de existirem os níveis; a 6 sem estimativa congelada; a 7 é ação comunitária, sem cobrança.',
     run: noteTeamCostParties,
   },

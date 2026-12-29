@@ -27,7 +27,7 @@ import { apiCreateEquipmentType, apiCreateEquipmentUnit } from '../../helpers/re
 import { assertOk, readJson } from '../../helpers/response';
 import { addressAt } from '../../helpers/week-staffing';
 
-/** Etapa 377 (fluxo 5.13) — sede no Centro de Curitiba e festa em Colombo, os dois no mapa. */
+/** Etapa 377 (fluxo 5.21) — sede no Centro de Curitiba e festa em Colombo, os dois no mapa. */
 const HEADQUARTERS = { ...addressAt({ lat: -25.4284, lng: -49.2733 }, 'Centro'), street: 'Rua XV de Novembro' };
 export const VENUE_ON_MAP = { ...addressAt({ lat: -25.2917, lng: -49.2242 }, 'Centro'), street: 'Rua da Festa', city: 'Colombo' };
 
@@ -36,7 +36,7 @@ export async function setHeadquarters(lot: Lot): Promise<void> {
   await apiSetCompanyAddress(lot.api, HEADQUARTERS);
 }
 
-/** Etapa 381 (fluxos 5.17 e 7.7) — festa com o preço combinado, fechada pela empresa; devolve o evento. */
+/** Etapa 381 (fluxos 5.22 e 7.9) — festa com o preço combinado, fechada pela empresa; devolve o evento. */
 export async function closedParty(lot: Lot, input: CreateBudgetInput, extra: Record<string, unknown> = {}): Promise<string> {
   const created = await lot.api.post('/api/budgets', { data: { ...budgetRequestBody(input), ...extra } });
   await assertOk(created, 'criar o orçamento da festa anterior');
@@ -291,7 +291,7 @@ export const budgetSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '5.13',
+    flow: '5.21',
     summary: 'valor padrão de R$ 150,00 por colaborador, a sede da empresa no mapa, os níveis "Pleno" (R$ 150,00, lidera) e "Júnior" (R$ 100,00, não lidera), a regra "Deslocamento da cidade" (R$ 100,00 em qualquer distância), um pacote que inclui 2 pessoas, um usuário de cada perfil e 3 orçamentos em rascunho: o 1 com o pacote, 3 pessoas e endereço no mapa; o 2 sem pacote, com 2 pessoas e endereço fora do mapa; o 3 com o pacote e 2 pessoas.',
     // Etapa 377 (PO-A) — os três nascem sem o campo das cobradas: todas as
     // pessoas são cobradas, como nos orçamentos de antes (CF-05, CF-06).
@@ -542,7 +542,7 @@ export const budgetSeeds: FlowSeed[] = [
     },
   },
   {
-    flow: '5.17',
+    flow: '5.22',
     summary: 'os níveis "Pleno" (R$ 150,00, lidera) e "Júnior" (R$ 100,00, não lidera), duas oficinas de R$ 50,00 por criança (a "Oficina de colagem" usa a "Cola branca", sem custo), o "Pacote de festa", o canal de WhatsApp da empresa conectado, com o modelo de mensagem do orçamento aprovado (nenhuma mensagem sai de verdade), as festas anteriores de dois clientes e 4 orçamentos em rascunho de R$ 1.000,00, com 20 crianças e 2 pessoas na festa, sem cobrar a equipe: o 1 de um cliente com 2 festas (uma de ontem e uma agendada); o 2 de um cliente sem festa; o 3, com a oficina que usa a cola, de um cliente com 6 festas agendadas, a mais distante comunitária; o 4 semanal, com 4 datas, do cliente sem festa.',
     // Etapa 381 (PO-E) — preço fixo e equipe sem cobrança: os números do cenário
     // (margem de R$ 690,00 e piso de R$ 265,96) saem por construção.

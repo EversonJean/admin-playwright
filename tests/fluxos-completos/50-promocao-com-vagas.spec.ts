@@ -33,8 +33,8 @@ import { calendarCard, dragCalendarCard, snack } from '../../helpers/ui';
 
 /**
  * Fluxo completo: promoção com número limitado de vagas
- * Diagrama: docs/fluxos/negocio-18.3-promocao-no-orcamento.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.3-promocao-no-orcamento.md
+ * Diagrama: docs/fluxos/negocio-19.3-promocao-no-orcamento.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.3-promocao-no-orcamento.md
  * (CF-04, CF-07, CF-08, CE-02, CE-03, CE-18)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E4, E20, E28 e E90):
@@ -53,7 +53,7 @@ async function partyBudget(api: APIRequestContext, activityId: string, eventDate
   return apiCreatePricedBudget(api, { activityIds: [activityId], clientId, eventDate });
 }
 
-test.describe('Fluxo completo 46 — promoção com vagas', () => {
+test.describe('Fluxo completo 50 — promoção com vagas', () => {
   test.describe.configure({ timeout: 300_000 });
 
   test.beforeEach(async ({ authApi }) => {

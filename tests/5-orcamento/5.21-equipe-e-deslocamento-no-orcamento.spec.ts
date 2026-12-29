@@ -35,8 +35,8 @@ import { assertOk, readJson } from '../../helpers/response';
 import { loginAsRole, openSessionPage } from '../../helpers/setup-flows';
 
 /**
- * Fluxo: 5.13 — Equipe e deslocamento no orçamento
- * Diagrama: docs/fluxos/negocio-5.13-equipe-e-deslocamento-no-orcamento.mmd
+ * Fluxo: 5.21 — Equipe e deslocamento no orçamento
+ * Diagrama: docs/fluxos/negocio-5.21-equipe-e-deslocamento-no-orcamento.mmd
  *
  * E1, E2, E3 e E23 do registro e2e do PLANO-PRECIFICACAO-DO-ORCAMENTO (§3, PO-A,
  * Etapa 377).
@@ -44,7 +44,7 @@ import { loginAsRole, openSessionPage } from '../../helpers/setup-flows';
 
 const TEAM_PRICE_KEY = 'FINANCIAL_TEAM_PRICE_PER_COLLABORATOR';
 
-test.describe('Fluxo 5.13 — Equipe e deslocamento no orçamento', () => {
+test.describe('Fluxo 5.21 — Equipe e deslocamento no orçamento', () => {
   test.describe.configure({ timeout: 180_000 });
 
   test('E1 @flow pacote com pessoas inclusas cobra só as pessoas à parte, a proposta mostra a equipe inteira e o evento nasce com a equipe da festa e a receita das cobradas', async ({
@@ -189,7 +189,7 @@ test.describe('Fluxo 5.13 — Equipe e deslocamento no orçamento', () => {
   });
 });
 
-twoTenantsTest.describe('Fluxo 5.13 — Isolamento e permissão', () => {
+twoTenantsTest.describe('Fluxo 5.21 — Isolamento e permissão', () => {
   twoTenantsTest.describe.configure({ timeout: 180_000 });
 
   twoTenantsTest(

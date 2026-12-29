@@ -20,18 +20,18 @@ import { apiErrorCodes } from '../../helpers/response';
 import { loginWithoutPermissions, withSessionPage } from '../../helpers/setup-flows';
 
 /**
- * Fluxo: 12.6 — Onde ganho e onde perco
- * Diagrama: docs/fluxos/negocio-12.6-onde-ganho-e-onde-perco.mmd
+ * Fluxo: 12.7 — Onde ganho e onde perco
+ * Diagrama: docs/fluxos/negocio-12.7-onde-ganho-e-onde-perco.mmd
  *
  * E10 e E45 do registro e2e do PLANO-PRECIFICACAO-DO-ORCAMENTO (§8, PO-F, Etapa
  * 382). A margem real igual à da aba Rentabilidade e o isolamento entre empresas
- * (E9) estão em `fluxos-completos/43-margem-estimada-e-real.spec.ts`.
+ * (E9) estão em `fluxos-completos/47-margem-estimada-e-real.spec.ts`.
  */
 
-test.describe('Fluxo 12.6 — Onde ganho e onde perco', () => {
+test.describe('Fluxo 12.7 — Onde ganho e onde perco', () => {
   test.describe.configure({ timeout: 240_000 });
 
-  // E45 — §8 back 3, 4 e 6; cenário 12.6, CF-01, CF-02, CE-04 e CE-05.
+  // E45 — §8 back 3, 4 e 6; cenário 12.7, CF-01, CF-02, CE-04 e CE-05.
   test('E45 @flow pacote, tamanho e distância reagrupam as mesmas festas com o mesmo total; a festa sem estimativa fica fora e é contada, a sem conferência é parcial, e a gorjeta estornada não conta', async ({
     authApi,
     authPage,
@@ -154,7 +154,7 @@ test.describe('Fluxo 12.6 — Onde ganho e onde perco', () => {
     await expect(authPage.getByTestId('profitability-bridge')).not.toContainText('Gorjeta');
   });
 
-  // E10 — §8 regra 4; cenário 12.6, CE-06.
+  // E10 — §8 regra 4; cenário 12.7, CE-06.
   for (const { missing, opensReports } of [
     { missing: 'pricing.viewmargin', opensReports: true },
     { missing: 'reports.read', opensReports: false },

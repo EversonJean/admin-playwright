@@ -16,7 +16,7 @@ import { governanceSeeds } from './14-governance';
 import { rentalSeeds } from './15-rentals';
 import { superAdminSeeds } from './16-super-admin';
 import { securitySeeds } from './17-security';
-import { promotionSeeds } from './18-promotions';
+import { promotionSeeds } from './19-promotions';
 import { fullFlowSeeds } from './full-flows';
 
 /** Todas as massas, na ordem das áreas. Área nova entra aqui. */

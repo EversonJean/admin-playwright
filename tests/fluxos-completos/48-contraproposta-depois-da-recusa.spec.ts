@@ -38,7 +38,7 @@ import { loginAsRole, withSessionPage } from '../../helpers/setup-flows';
 import { snack } from '../../helpers/ui';
 
 /**
- * Fluxo completo 44 — contraproposta depois da recusa por preço
+ * Fluxo completo 48 — contraproposta depois da recusa por preço
  *
  * E14, E58, E59, E60 e E61 do registro e2e do PLANO-PRECIFICACAO-DO-ORCAMENTO
  * (§12, PO-H, Etapa 386). A conta de cada número está na tabela do cenário 5.20,
@@ -77,7 +77,7 @@ function advice(order: string[], explanations: Record<string, string>, summary: 
   });
 }
 
-test.describe('Fluxo completo 44 — contraproposta depois da recusa por preço', () => {
+test.describe('Fluxo completo 48 — contraproposta depois da recusa por preço', () => {
   test.describe.configure({ timeout: 240_000 });
 
   // E14 — §12 back 1, 2 e 6; cenário 5.20, CF-01, CF-02 e CE-02.
@@ -450,7 +450,7 @@ test.describe('Fluxo completo 44 — contraproposta depois da recusa por preço'
 
 // E61 — §12 regra 1; cenário 5.20, CE-07.
 twoTenantsTest(
-  'E61 @flow Fluxo completo 44 — o orçamento recusado da empresa B dá 404 na A, sem chamar o provedor',
+  'E61 @flow Fluxo completo 48 — o orçamento recusado da empresa B dá 404 na A, sem chamar o provedor',
   async ({ apiA, apiB }) => {
     twoTenantsTest.setTimeout(120_000);
     await apiSetAiFeature(apiA, COUNTER_PROPOSAL, true);

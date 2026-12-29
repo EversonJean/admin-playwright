@@ -36,8 +36,8 @@ import { snack } from '../../helpers/ui';
 
 /**
  * Fluxo completo: o cliente posta a festa no Instagram e ganha
- * Diagrama: docs/fluxos/negocio-18.5-postou-ganhou.mmd
- * Cenário: docs/cenarios-de-teste/18-promocoes/18.5-postou-ganhou.md
+ * Diagrama: docs/fluxos/negocio-19.5-postou-ganhou.mmd
+ * Cenário: docs/cenarios-de-teste/19-promocoes/19.5-postou-ganhou.md
  * (CF-01 a CF-05, CE-01, CE-08 a CE-12)
  *
  * PLANO-PROMOCOES-E-INCENTIVOS (registro e2e E11, E12, E13 e E45 a E49), §4.1:
@@ -77,7 +77,7 @@ async function submitAsClient(invite: PostInvite): Promise<void> {
   }
 }
 
-test.describe('Fluxo completo 49 — postou, ganhou', () => {
+test.describe('Fluxo completo 53 — postou, ganhou', () => {
   test.describe.configure({ timeout: 300_000 });
 
   test.beforeEach(async ({ authApi }) => {

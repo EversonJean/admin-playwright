@@ -13,14 +13,14 @@ import { assertOk, readJson } from '../../helpers/response';
 import { openSessionPage } from '../../helpers/setup-flows';
 
 /**
- * Fluxo completo 43 — margem estimada e margem real
+ * Fluxo completo 47 — margem estimada e margem real
  *
  * E9 do registro e2e do PLANO-PRECIFICACAO-DO-ORCAMENTO (§8 itens 1 a 3, PO-F,
  * Etapa 382): orçamento -> festa -> despesa, comissão, gorjeta e material ->
- * relatório -> aba Rentabilidade. Os agrupamentos estão no 12.6.
- * Sem diagrama `.mmd`: a tela é a do `negocio-12.6`.
+ * relatório -> aba Rentabilidade. Os agrupamentos estão no 12.7.
+ * Sem diagrama `.mmd`: a tela é a do `negocio-12.7`.
  */
-test.describe('Fluxo completo 43 — margem estimada e margem real', () => {
+test.describe('Fluxo completo 47 — margem estimada e margem real', () => {
   test('E9 @flow a margem real do relatório é a mesma da aba Rentabilidade, e a festa da empresa B não aparece', async ({
     apiA,
     apiB,
