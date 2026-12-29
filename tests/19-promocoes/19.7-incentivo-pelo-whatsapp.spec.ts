@@ -7,7 +7,6 @@ import {
   enableFeatureFlagDirect,
   execSql,
   seedApprovedWhatsAppTemplateDirect,
-  seedBirthdayCampaignDirect,
   seedConnectedWhatsappTenantDirect,
 } from '../../helpers/db-helper';
 import { numericEventDate } from '../../helpers/event-date-check';
@@ -39,7 +38,7 @@ import {
 } from '../../helpers/promotions';
 import { tenantDayPlus, uniqueSuffix } from '../../helpers/rain-plan';
 import { apiErrorCodes, assertOk, readJson } from '../../helpers/response';
-import { loginWithoutPermissions, withSessionPage } from '../../helpers/setup-flows';
+import { loginWithoutPermissions, suggestedBirthdayCampaign, withSessionPage } from '../../helpers/setup-flows';
 import { snack } from '../../helpers/ui';
 import {
   apiConversationIdByPhone,
@@ -90,14 +89,15 @@ function birthdayText(child: Child, coupon: IssuedCoupon): string {
   return `Oi! ${child.name} vai fazer ${child.age} anos. Que tal repetir a festa? Use o cupom ${coupon.code} até ${numericEventDate(coupon.expiresOn)}.`;
 }
 
-function seedBirthday(tenantId: string, clientId: string, child: Child): string {
-  return seedBirthdayCampaignDirect({
+async function seedBirthday(api: APIRequestContext, tenantId: string, clientId: string, child: Child): Promise<string> {
+  const { campaignId } = await suggestedBirthdayCampaign(api, {
     tenantId,
     clientId,
-    honoreeFirstName: child.name,
+    child: child.name,
     ageTurning: child.age,
     messageText: 'Que tal repetir a festa?',
   });
+  return campaignId;
 }
 
 async function openClientCoupons(page: Page, clientId: string): Promise<void> {
@@ -213,7 +213,7 @@ test.describe('Fluxo 19.7 — Incentivo pelo WhatsApp', () => {
     const birthdayPromotionId = await setupBirthdayCoupons(authApi, tenantId);
     const parent = await apiCreatePerson(authApi, { name: `Paula Aniversário ${uniqueSuffix()}` });
     const lia: Child = { name: 'Lia', age: 6 };
-    const campaignId = seedBirthday(tenantId, parent.id, lia);
+    const campaignId = await seedBirthday(authApi, tenantId, parent.id, lia);
 
     const since = new Date().toISOString();
     await authPage.goto(BIRTHDAY_ROUTE);
@@ -354,8 +354,8 @@ test.describe('Fluxo 19.7 — Incentivo pelo WhatsApp', () => {
     const promotionId = await setupBirthdayCoupons(authApi, tenantId);
     const parent = await apiCreatePerson(authApi, { name: `Rita Dois Filhos ${uniqueSuffix()}` });
     const [theo, nina]: [Child, Child] = [{ name: 'Theo', age: 6 }, { name: 'Nina', age: 9 }];
-    const first = seedBirthday(tenantId, parent.id, theo);
-    const second = seedBirthday(tenantId, parent.id, nina);
+    const first = await seedBirthday(authApi, tenantId, parent.id, theo);
+    const second = await seedBirthday(authApi, tenantId, parent.id, nina);
 
     const since = new Date().toISOString();
     await authPage.goto(BIRTHDAY_ROUTE);

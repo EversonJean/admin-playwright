@@ -63,6 +63,8 @@ export interface RepertoireItem {
   rating?: 'Up' | 'Down' | null;
   /** RP-G: só no item `SwappedIn`, a principal que ele substituiu ("Entrou no lugar de …"). */
   swappedForItemId?: string | null;
+  /** PLANO-PEDIDOS-DO-CLIENTE §10 (Etapa 539): a brincadeira pedida; no Portal, só com "A equipe vê". */
+  requestedByClient?: boolean;
 }
 
 export type RepertoireItemOutcome = 'Played' | 'NotPlayed' | 'SwappedIn';

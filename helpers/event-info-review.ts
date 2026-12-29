@@ -3,7 +3,7 @@ import { assertOk, readJson } from './response';
 
 /**
  * Conferência da festa pela equipe (PLANO-ESTOQUE-DO-RECREADOR §5, ER-C,
- * Etapa 333): o recreador confirmado confere as sete seções no Portal e o
+ * Etapa 333): o recreador confirmado confere as nove seções no Portal e o
  * Events grava um hash por seção na linha da escala; a comparação é na
  * leitura, então mudar a festa deixa a conferência `Outdated` com as seções
  * que mudaram.
@@ -16,9 +16,14 @@ export type EventInfoSection =
   | 'Activities'
   | 'Venue'
   | 'Restrictions'
-  | 'DayContact';
+  | 'DayContact'
+  | 'HealthAndSafety'
+  | 'ClientRequests';
 
-/** As sete seções, na ordem do enum do back (a da tela e a de `changedSections`). */
+/**
+ * As nove seções, na ordem do enum do back (a da tela e a de `changedSections`).
+ * As duas últimas são do PLANO-PEDIDOS-DO-CLIENTE (saúde e segurança; pedidos).
+ */
 export const EVENT_INFO_SECTIONS: readonly EventInfoSection[] = [
   'Schedule',
   'Place',
@@ -27,6 +32,8 @@ export const EVENT_INFO_SECTIONS: readonly EventInfoSection[] = [
   'Venue',
   'Restrictions',
   'DayContact',
+  'HealthAndSafety',
+  'ClientRequests',
 ];
 
 export type EventInfoReviewStatus = 'NotReviewed' | 'Current' | 'Outdated';

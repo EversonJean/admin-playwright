@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 
 import { encryptForBackend, rowAssociatedData } from './backend-cipher';
 
@@ -49,6 +49,19 @@ export function expireImpersonationHandoffsDirect(tenantId: string): void {
   execSql(
     `UPDATE "ImpersonationHandoffs" SET "ExpiresAt" = now() - interval '5 minutes' ` +
       `WHERE "TenantId" = '${safeId}' AND "ConsumedAt" IS NULL;`,
+  );
+}
+
+/**
+ * Vence os códigos de vínculo do WhatsApp ainda não usados de um colaborador
+ * (`CollaboratorWhatsappLinkCodes.ExpiresAt` no passado), para o caso "código
+ * vencido" sem esperar os 15 min (cenário 13.15 CE-04).
+ */
+export function expireCollaboratorWhatsappLinkCodesDirect(collaboratorId: string): void {
+  const safeId = collaboratorId.replace(/'/g, "''");
+  execSql(
+    `UPDATE "CollaboratorWhatsappLinkCodes" SET "ExpiresAt" = now() - interval '5 minutes' ` +
+      `WHERE "CollaboratorId" = '${safeId}' AND "ConsumedAt" IS NULL;`,
   );
 }
 
@@ -127,6 +140,24 @@ export function enableFeatureFlagDirect(tenantId: string, entitlementKey: string
 }
 
 /**
+ * Limite numérico de um entitlement (`max_ai_images_per_month`) numa empresa,
+ * pela ativação de add-on que vence o plano. Mesmo cuidado do
+ * `enableFeatureFlagDirect`: vale antes de a empresa ler os entitlements.
+ */
+export function setNumberEntitlementDirect(tenantId: string, entitlementKey: string, value: number): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeKey = entitlementKey.replace(/'/g, "''").toLowerCase();
+  execSql(`
+    INSERT INTO "AddonActivations"
+      ("Id", "TenantId", "AddonCode", "EntitlementKey", "Type", "ValueNumber",
+       "IsActive", "ActivatedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      (gen_random_uuid(), '${safeTenant}', 'e2e_test', '${safeKey}', 'Number', ${Math.trunc(value)},
+       true, now(), now(), now(), false);
+  `);
+}
+
+/**
  * Desliga o add-on ligado por `enableFeatureFlagDirect` (`IsActive = false` em
  * todas as ativações da chave no tenant). Para o cenário "tenant sem o add-on"
  * que precisa de dado que só nasce com ele ligado (avaria de locação, por
@@ -159,6 +190,23 @@ export function forceFeatureFlagOffDirect(tenantId: string, entitlementKey: stri
        "IsActive", "ActivatedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
     VALUES
       (gen_random_uuid(), '${safeTenant}', 'e2e_test_off', '${safeKey}', 'Bool', false,
+       true, now(), now(), now(), false);
+  `);
+}
+
+/**
+ * Grava a franquia numérica do tenant (ex.: `max_ai_images_per_month`), que vence a
+ * do plano. Vale o mesmo alerta do `enableFeatureFlagDirect`: só no começo do teste.
+ */
+export function setQuotaDirect(tenantId: string, entitlementKey: string, value: number): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safeKey = entitlementKey.replace(/'/g, "''").toLowerCase();
+  execSql(`
+    INSERT INTO "AddonActivations"
+      ("Id", "TenantId", "AddonCode", "EntitlementKey", "Type", "ValueNumber",
+       "IsActive", "ActivatedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      (gen_random_uuid(), '${safeTenant}', 'e2e_test', '${safeKey}', 'Number', ${Math.trunc(value)},
        true, now(), now(), now(), false);
   `);
 }
@@ -304,21 +352,27 @@ export function seedOutboundDispatchesDirect(input: {
 
 /**
  * Campanha "Festa de novo" `Suggested` (Etapa 121) direto no banco: o worker
- * diário que a gera precisa de festa passada com formulário e consentimento, e
- * roda a cada 24 h. Sem FK na tabela; `SourceEventId` é só referência.
+ * diário que a gera roda a cada 24 h. A festa concluída com o formulário e o
+ * consentimento é do spec: aprovar e regerar reconferem os dois pelo cliente e
+ * pelo `honoreeBirthDate` (YYYY-MM-DD), e sem eles vem 409
+ * `BirthdayCampaign.ContactNotAllowed`.
  */
 export function seedBirthdayCampaignDirect(input: {
   tenantId: string;
   clientId: string;
+  sourceEventId: string;
   honoreeFirstName: string;
+  honoreeBirthDate: string;
   messageText: string;
-  /** Uma campanha por data de nascimento: dois filhos do mesmo cliente fazem idades diferentes. Omitida: 6. */
+  /** A idade que a criança faz: a do `honoreeBirthDate` do chamador. Omitida: 6. */
   ageTurning?: number;
 }): string {
   const id = randomUUID();
   const safeTenant = input.tenantId.replace(/'/g, "''");
   const safeClient = input.clientId.replace(/'/g, "''");
+  const safeEvent = input.sourceEventId.replace(/'/g, "''");
   const safeName = input.honoreeFirstName.replace(/'/g, "''");
+  const safeBirth = input.honoreeBirthDate.replace(/'/g, "''");
   const safeText = input.messageText.replace(/'/g, "''");
   const age = Math.trunc(input.ageTurning ?? 6);
   execSql(`
@@ -327,8 +381,8 @@ export function seedBirthdayCampaignDirect(input: {
        "AgeTurning", "BirthdayYear", "BirthdayDate", "Status", "MessageText", "RenderedPreview",
        "GeneratedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
     VALUES
-      ('${id}', '${safeTenant}', '${safeClient}', gen_random_uuid(), '${safeName}',
-       (current_date + 70 - interval '${age} years')::date,
+      ('${id}', '${safeTenant}', '${safeClient}', '${safeEvent}', '${safeName}',
+       '${safeBirth}',
        ${age}, extract(year from current_date + 70)::int, (current_date + 70)::date, 1,
        '${safeText}', '${safeText}',
        now(), now(), now(), false);
@@ -1570,4 +1624,234 @@ export function truncateAllData(): void {
       END IF;
     END $$;
   `);
+}
+
+// ─────────────────────────── telas de IA (Etapa 483, área 18) ───────────────────────────
+
+/**
+ * Uma chamada de IA no extrato (`AiUsageLogs`), o consumo que a tela "Uso de
+ * IA" soma e que a franquia do mês desconta. A API só grava no instante da
+ * chamada e com os créditos do provedor: mês passado e número escolhido vão
+ * direto no banco. `action`: o nome do enum `AiAction`. `mediaUnits`: imagens
+ * (`AnalyzeImage`) ou minutos de áudio, que a franquia de mídia do mês soma.
+ * `costUsd` e `model`: o que o painel do Super Admin mostra (16.23).
+ */
+export function seedAiUsageDirect(input: { tenantId: string; action: string; tokens: number; createdAt: Date; mediaUnits?: number; costUsd?: number; model?: string }): void {
+  const safeTenant = input.tenantId.replace(/'/g, "''");
+  const safeAction = input.action.replace(/'/g, "''");
+  const safeModel = (input.model ?? 'gpt-4o-mini').replace(/'/g, "''");
+  const total = Math.trunc(input.tokens);
+  const prompt = Math.trunc(total * 0.7);
+  const at = input.createdAt.toISOString();
+  execSql(`
+    INSERT INTO "AiUsageLogs"
+      ("Id", "TenantId", "Provider", "Model", "Action", "PromptTokens", "CompletionTokens",
+       "TotalTokens", "MediaUnits", "CostUsd", "Source", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      (gen_random_uuid(), '${safeTenant}', 'OpenAi', '${safeModel}', '${safeAction}', ${prompt}, ${total - prompt},
+       ${total}, ${input.mediaUnits ?? 'NULL'}, ${input.costUsd ?? 0}, 'Global', '${at}', '${at}', false);
+  `);
+}
+
+/**
+ * Uma conversa e os envios de WhatsApp dela (`WhatsAppOutboundMessages`), o que
+ * o "Uso WhatsApp" do painel conta por empresa e mês (16.23). A API grava o
+ * envio no instante em que ele sai, então o mês passado vai direto no banco.
+ * `outsideWindow`: fora das 24 horas (modelo); só esses entram na conta.
+ */
+export function seedWhatsAppSendsDirect(tenantId: string, phone: string, sends: Array<{ sentAt: Date; outsideWindow: boolean }>): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const safePhone = phone.replace(/'/g, "''");
+  const conversationId = randomUUID();
+  const rows = sends.map(({ sentAt, outsideWindow }) => {
+    const at = sentAt.toISOString();
+    return `(gen_random_uuid(), '${safeTenant}', '${conversationId}', '${outsideWindow ? 'Template' : 'Text'}', 'Reply', ${outsideWindow}, '${safePhone}', '${at}', '${at}', '${at}', false)`;
+  });
+  execSql(`
+    INSERT INTO "Conversations"
+      ("Id", "TenantId", "Channel", "ContactPhone", "ContactName", "Category", "Status", "LastMessageAt",
+       "UnreadCount", "IsRecurring", "AiHandling", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      ('${conversationId}', '${safeTenant}', 'Whatsapp', '${safePhone}', 'Cliente da massa', 'Other', 'Active', now(),
+       0, false, 'Automatic', now(), now(), false);
+    INSERT INTO "WhatsAppOutboundMessages"
+      ("Id", "TenantId", "ConversationId", "ContentType", "Origin", "SentOutsideWindow", "ToPhone", "SentAt", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES ${rows.join(', ')};
+  `);
+}
+
+/**
+ * Situação do modelo de WhatsApp do catálogo trocada sem passar pela Meta
+ * (modelo reprovado depois de escolhido na Central de IA): a gravação da
+ * configuração só aceita modelo aprovado.
+ */
+export function setWhatsAppTemplateStatusDirect(templateId: string, status: 'Approved' | 'Rejected' | 'Disabled'): void {
+  const safeId = templateId.replace(/'/g, "''");
+  execSql(`UPDATE "WhatsAppTemplates" SET "Status" = '${status}' WHERE "Id" = '${safeId}';`);
+}
+
+/** Categoria do modelo trocada depois de escolhido: a "Festa de novo" recusa gravar modelo que não é de Divulgação. */
+export function setWhatsAppTemplateCategoryDirect(templateId: string, category: 'Utility' | 'Marketing'): void {
+  const safeId = templateId.replace(/'/g, "''");
+  execSql(`UPDATE "WhatsAppTemplates" SET "Category" = '${category}' WHERE "Id" = '${safeId}';`);
+}
+
+/**
+ * Telefone do cliente sem utilidade para o WhatsApp: `null` (sem telefone) ou
+ * curto demais ("4199"), que o cadastro recusa e só existe em dado antigo.
+ */
+export function setClientPhoneDirect(clientId: string, phone: string | null): void {
+  const safeId = clientId.replace(/'/g, "''");
+  const value = phone === null ? 'NULL' : `'${phone.replace(/'/g, "''")}'`;
+  execSql(`UPDATE "Clients" SET "Phone" = ${value}, "PhoneNormalized" = NULL WHERE "Id" = '${safeId}';`);
+}
+
+/** Previsão de caixa calculada há `hours` horas: passa do prazo de 1 h entre um cálculo e outro. */
+export function backdateCashflowForecastDirect(tenantId: string, hours: number): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  execSql(`UPDATE "CashflowForecasts" SET "GeneratedAt" = now() - interval '${Math.trunc(hours)} hours' WHERE "TenantId" = '${safeTenant}';`);
+}
+
+/** Resumo da semana gerado há `hours` horas: passa do prazo de 1 h entre um e outro. */
+export function backdateWeeklyDigestDirect(tenantId: string, hours: number): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  execSql(`UPDATE "WeeklyDigests" SET "GeneratedAt" = now() - interval '${Math.trunc(hours)} hours' WHERE "TenantId" = '${safeTenant}';`);
+}
+
+/**
+ * O resumo mais recente da empresa copiado para `weeksAgo` semanas antes, com
+ * os números e o texto dados: a API só gera o da semana atual. A agenda e os
+ * orçamentos a vencer saem vazios (eram da semana de origem).
+ */
+export function cloneWeeklyDigestToPastDirect(
+  tenantId: string,
+  weeksAgo: number,
+  week: { previousEvents: number; previousRevenue: number; currentEvents: number; content: string },
+): void {
+  const safeTenant = tenantId.replace(/'/g, "''");
+  const days = Math.trunc(weeksAgo) * 7;
+  const shifted = (key: string) => `to_char(("DataSnapshotJson"::jsonb ->> '${key}')::date - ${days}, 'YYYY-MM-DD')`;
+  execSql(`
+    INSERT INTO "WeeklyDigests"
+      ("Id", "TenantId", "WeekStart", "GeneratedAt", "Source", "ContentMarkdown", "DataSnapshotJson",
+       "GeneratedByUserId", "DeliveredInApp", "DeliveredViaEmail", "CreatedAt", "UpdatedAt", "IsDeleted")
+    SELECT gen_random_uuid(), "TenantId", "WeekStart" - ${days},
+           "GeneratedAt" - interval '${days} days', "Source", '${week.content.replace(/'/g, "''")}',
+           ("DataSnapshotJson"::jsonb
+             || jsonb_build_object(
+                  'weekStart', ${shifted('weekStart')},
+                  'previousWeekStart', ${shifted('previousWeekStart')},
+                  'previousWeekEnd', ${shifted('previousWeekEnd')},
+                  'previousWeek', ("DataSnapshotJson"::jsonb -> 'previousWeek')
+                    || jsonb_build_object('eventsCount', ${Math.trunc(week.previousEvents)}, 'revenue', ${week.previousRevenue}),
+                  'currentWeek', ("DataSnapshotJson"::jsonb -> 'currentWeek')
+                    || jsonb_build_object('eventsCount', ${Math.trunc(week.currentEvents)}),
+                  'upcomingEvents', '[]'::jsonb,
+                  'expiringBudgets', '[]'::jsonb))::text,
+           "GeneratedByUserId", "DeliveredInApp", "DeliveredViaEmail",
+           "CreatedAt" - interval '${days} days', "UpdatedAt" - interval '${days} days', false
+      FROM "WeeklyDigests"
+     WHERE "TenantId" = '${safeTenant}' AND "IsDeleted" = false
+     ORDER BY "WeekStart" DESC
+     LIMIT 1;
+  `);
+}
+
+/** Festa concluída no dia dado, no passado (o `completeEventInThePastDirect` só põe em ontem). */
+export function completeEventOnDirect(eventId: string, isoDate: string): void {
+  const safeId = eventId.replace(/'/g, "''");
+  const safeDate = isoDate.replace(/'/g, "''");
+  execSql(`
+    UPDATE "Events"
+       SET "EventDate" = '${safeDate}', "EndDate" = '${safeDate}',
+           "Status" = 'Completed', "CompletedAt" = '${safeDate}'::date + interval '22 hours'
+     WHERE "Id" = '${safeId}';
+  `);
+}
+
+/** Dia da semana (0 = domingo) e hora da rotina, como `CashflowForecastOptions` e `WeeklyDigestOptions` do back. */
+const WEEKLY_SCHEDULES = {
+  CashflowForecastWorker: { weekday: 0, hour: 6 },
+  WeeklyDigestWorker: { weekday: 1, hour: 8 },
+} as const;
+
+/** Namespace do `WorkLedger.MessageIdFor` do back (UUID v5 de `empresa|consumidor|chave`). */
+const WORK_LEDGER_NAMESPACE = '5b0f3c1e8f7a4d2b9c612a7e4d9b0c35';
+
+/**
+ * Marca a rotina semanal como já feita nesta empresa, no período atual e no
+ * seguinte (`ProcessedMessages`, consumidor `Schedule:<worker>`), para a
+ * empresa "sem previsão" ou "sem resumo" continuar assim: a rotina passa de
+ * hora em hora e calcula sozinha toda empresa com o recurso ligado cujo
+ * período ainda não foi feito.
+ *
+ * [ALERTA] Repete a chave do `WorkLedger.MessageIdFor` e o período do
+ * `ScheduleRule` do back. Mudança lá exige mudar aqui; a quebra aparece como
+ * empresa que ganha a previsão ou o resumo sozinha.
+ */
+export function claimWeeklyScheduleDirect(tenantId: string, worker: keyof typeof WEEKLY_SCHEDULES): void {
+  const { weekday, hour } = WEEKLY_SCHEDULES[worker];
+  const consumer = `Schedule:${worker}`;
+  const [today, hourNow] = execSql(`SELECT to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD HH24');`).split(' ');
+  const midnight = Date.parse(`${today}T00:00:00Z`);
+  let daysBack = (new Date(midnight).getUTCDay() - weekday + 7) % 7;
+  if (daysBack === 0 && Number(hourNow) < hour) daysBack = 7;
+  const rows = [-daysBack, 7 - daysBack].map((days) => {
+    const period = new Date(midnight + days * 86_400_000).toISOString().slice(0, 10);
+    const id = createHash('sha1')
+      .update(Buffer.from(WORK_LEDGER_NAMESPACE, 'hex'))
+      .update(`${tenantId.toLowerCase()}|${consumer}|${period}`, 'utf8')
+      .digest()
+      .subarray(0, 16);
+    id[6] = (id[6]! & 0x0f) | 0x50;
+    id[8] = (id[8]! & 0x3f) | 0x80;
+    return `(gen_random_uuid(), '${id.toString('hex')}', '${consumer}', '${tenantId.replace(/'/g, "''")}', now(), now(), now(), false)`;
+  });
+  execSql(`
+    INSERT INTO "ProcessedMessages"
+      ("Id", "MessageId", "Consumer", "TenantId", "ProcessedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES ${rows.join(', ')}
+    ON CONFLICT DO NOTHING;
+  `);
+}
+
+// ─────────────────────────── acervo da comunidade (Etapa 568, fluxo 2.21) ───────────────────────────
+
+/**
+ * Item da Biblioteca de Atividades, publicado ou, com `status: 'PendingReview'`,
+ * na fila "Pendentes" do painel (16.20). `sourceTenantId`: a empresa que o doou
+ * (origem "Doada por um buffet"). O acervo é um só para todas as
+ * empresas e nenhum endpoint cria item: ele nasce do seeder do boot ou da
+ * contribuição de uma empresa. Ponha o id do lote no nome: o `ContentHash`
+ * (mesma conta do `CommunityActivity.ComputeContentHash`) é único na plataforma.
+ */
+export function seedCommunityActivityDirect(input: {
+  name: string;
+  category: string;
+  description: string;
+  minAge: number;
+  maxAge: number;
+  durationMinutes: number;
+  materialsText?: string;
+  status?: 'Published' | 'PendingReview';
+  sourceTenantId?: string;
+  importCount?: number;
+}): string {
+  const id = randomUUID();
+  const status = input.status ?? 'Published';
+  const source = input.sourceTenantId === undefined ? 'NULL' : `'${input.sourceTenantId.replace(/'/g, "''")}'`;
+  const normalize = (text: string) => text.trim().split(/\s+/).join(' ').toLowerCase();
+  const hash = createHash('sha256').update(`${normalize(input.name)}\n${normalize(input.description)}`, 'utf8').digest('hex');
+  const materials = input.materialsText === undefined ? 'NULL' : unicodeSqlLiteral(input.materialsText);
+  execSql(`
+    INSERT INTO "CommunityActivities"
+      ("Id", "Name", "Category", "Description", "MinAge", "MaxAge", "DurationMinutes", "MinChildren", "MaxChildren",
+       "MaterialsText", "Status", "Origin", "SourceTenantId", "ContentHash", "PublishedAt", "ImportCount", "CreatedAt", "UpdatedAt", "IsDeleted")
+    VALUES
+      ('${id}', ${unicodeSqlLiteral(input.name)}, ${unicodeSqlLiteral(input.category)}, ${unicodeSqlLiteral(input.description)},
+       ${Math.trunc(input.minAge)}, ${Math.trunc(input.maxAge)}, ${Math.trunc(input.durationMinutes)}, 4, 30,
+       ${materials}, '${status}', '${input.sourceTenantId === undefined ? 'PlatformSeed' : 'TenantContribution'}', ${source}, '${hash}',
+       ${status === 'Published' ? 'now()' : 'NULL'}, ${Math.trunc(input.importCount ?? 0)}, now(), now(), false);
+  `);
+  return id;
 }

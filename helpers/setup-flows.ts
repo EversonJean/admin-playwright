@@ -5,6 +5,7 @@ import {
   apiCreateBudget,
   apiCreatePaymentPlan,
   apiGetPaymentSummary,
+  apiIssueEventFormLink,
   apiPatchEvent,
   apiRegisterPayment,
   apiSendBudget,
@@ -14,8 +15,10 @@ import {
   publicAcceptBody,
 } from './api-event-flow';
 import {
+  completeEventInThePastDirect,
   createRoleWithoutPermissionsDirect,
   enableFeatureFlagDirect,
+  seedBirthdayCampaignDirect,
   seedCollaboratorPortalUserDirect,
   seedUserWithRoleDirect,
 } from './db-helper';
@@ -169,10 +172,11 @@ export async function setupPaidEvent(
 export async function setupDraftContract(
   api: APIRequestContext,
   tenantId: string,
+  templateName?: string,
 ): Promise<{ contractId: string; eventId: string; templateId: string; clienteId: string }> {
   enableFeatureFlagDirect(tenantId, 'feature_digital_signature');
   const { eventId, clienteId } = await setupAcceptedEvent(api);
-  const templateId = await apiCreateActiveContractTemplate(api);
+  const templateId = await apiCreateActiveContractTemplate(api, { name: templateName });
 
   // Contract
   const contractRes = await api.post('/api/contracts', {
@@ -186,11 +190,12 @@ export async function setupDraftContract(
 /**
  * Modelo de contrato ATIVO com uma cláusula ativa (layout do catálogo). O
  * corpo da cláusula pode levar variáveis do catálogo (`{locacao.itens}`,
- * Etapa 325). Devolve o id do modelo.
+ * Etapa 325). `name`: o nome do modelo na tela (a massa passa um legível, com
+ * o id do lote); sem ele, "Template E2E <hora>". Devolve o id do modelo.
  */
 export async function apiCreateActiveContractTemplate(
   api: APIRequestContext,
-  clause: { bodyHtml?: string; bodyPlain?: string } = {},
+  clause: { bodyHtml?: string; bodyPlain?: string; name?: string } = {},
 ): Promise<string> {
   const bodyHtml = clause.bodyHtml ?? '<p>Clausula de teste.</p>';
   const bodyPlain = clause.bodyPlain ?? 'Clausula de teste.';
@@ -214,7 +219,7 @@ export async function apiCreateActiveContractTemplate(
   // Template
   const tplRes = await api.post('/api/contract-templates', {
     data: {
-      name: `Template E2E ${Date.now()}`,
+      name: clause.name ?? `Template E2E ${Date.now()}`,
       description: 'Template setupFormalizedContract',
       type: 'ClientIndividual',
       layoutKey,
@@ -280,13 +285,14 @@ export async function apiCreateActiveContractTemplate(
 export async function setupFormalizedContract(
   api: APIRequestContext,
   tenantId: string,
+  templateName?: string,
 ): Promise<{
   contractId: string;
   eventId: string;
   templateId: string;
   envelope: { providerDocumentKey: string; providerSignerKey?: string };
 }> {
-  const { contractId, eventId, templateId } = await setupDraftContract(api, tenantId);
+  const { contractId, eventId, templateId } = await setupDraftContract(api, tenantId, templateName);
   const contract = { id: contractId };
 
   // Envia pra assinatura digital
@@ -478,4 +484,44 @@ export async function setupPortalUser(
     tokens: session.tokens,
     publicApiDispose: async () => {},
   };
+}
+
+/**
+ * Campanha "Festa de novo" sugerida, com a festa concluída e o consentimento no
+ * formulário: aprovar e regerar reconferem os dois e, sem eles, o back responde
+ * 409 `BirthdayCampaign.ContactNotAllowed`. A criança faz `ageTurning`
+ * anos (omitida: 6) daqui a 70 dias. A festa fica concluída ontem.
+ */
+export async function suggestedBirthdayCampaign(
+  api: APIRequestContext,
+  input: { tenantId: string; clientId: string; child: string; ageTurning?: number; messageText: string },
+): Promise<{ campaignId: string; eventId: string }> {
+  const ageTurning = input.ageTurning ?? 6;
+  const birth = new Date(Date.now() + 70 * 86_400_000);
+  birth.setUTCFullYear(birth.getUTCFullYear() - ageTurning);
+  const honoreeBirthDate = birth.toISOString().slice(0, 10);
+  const { eventId } = await setupAcceptedEvent(api, { clientId: input.clientId });
+  const { token } = await apiIssueEventFormLink(api, eventId);
+  const publicApi = await createPublicApiContext();
+  try {
+    await assertOk(
+      await publicApi.put(`/api/public/events/${token}/form`, {
+        data: { birthdayChildName: input.child, birthdayChildBirthDate: honoreeBirthDate, reengagementConsent: true, isConfirmed: true },
+      }),
+      'formulário com o consentimento (massa da campanha de aniversário)',
+    );
+  } finally {
+    await publicApi.dispose();
+  }
+  completeEventInThePastDirect(eventId, 24);
+  const campaignId = seedBirthdayCampaignDirect({
+    tenantId: input.tenantId,
+    clientId: input.clientId,
+    sourceEventId: eventId,
+    honoreeFirstName: input.child,
+    honoreeBirthDate,
+    ageTurning,
+    messageText: input.messageText,
+  });
+  return { campaignId, eventId };
 }

@@ -1,4 +1,5 @@
 import { authTest as test, expect } from '../../fixtures/auth.fixture';
+import { apiCompleteOnboarding } from '../../helpers/api-entities';
 import { apiIssueEventFormLink, createPublicApiContext } from '../../helpers/api-event-flow';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
 import { assertOk, readJson } from '../../helpers/response';
@@ -42,6 +43,25 @@ test.describe('Fluxo 6.5 — Formulário público pós-aceite', () => {
     } finally {
       await publicApi.dispose();
     }
+  });
+
+  test('@crud manager gets the link from the "Dados do cliente" tab and it opens the form', async ({
+    authPage,
+    authApi,
+  }) => {
+    await apiCompleteOnboarding(authApi);
+    const { eventId } = await setupAcceptedEvent(authApi);
+    const { url, token } = await apiIssueEventFormLink(authApi, eventId);
+
+    await authPage.goto(`/app/events/${eventId}`);
+    await authPage.getByRole('tab', { name: 'Dados do cliente', exact: true }).click();
+    await authPage.getByTestId('form-data-form-link').click();
+    await expect(authPage.getByTestId('form-link-url')).toHaveText(url);
+
+    // Pela rota, e não pela URL inteira: a base do link é a do site público, não a do front do e2e.
+    await authPage.goto(`/event-form/${token}`);
+    await expect(authPage.getByTestId('public-form-clientCpf')).toBeVisible();
+    await expect(authPage.getByTestId('public-form-invalid-link')).toHaveCount(0);
   });
 
   test('@crud token invalido devolve 404 sem vazar info', async () => {

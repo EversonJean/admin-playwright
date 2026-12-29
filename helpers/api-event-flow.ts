@@ -131,7 +131,13 @@ function defaultValidUntil(eventDate: string): string {
   const eve = new Date(`${eventDate}T00:00:00Z`);
   eve.setUTCDate(eve.getUTCDate() - 1);
   const dayBefore = eve.toISOString().slice(0, 10);
-  return dayBefore < standard ? dayBefore : standard;
+  const chosen = dayBefore < standard ? dayBefore : standard;
+  // O back recusa validade mais de 365 dias antes da festa (`Budget.ValidUntilTooEarly`);
+  // a carga de todos os fluxos põe festas além de um ano (um dia livre por festa, `lot.freeDay`).
+  const floorDate = new Date(`${eventDate}T00:00:00Z`);
+  floorDate.setUTCDate(floorDate.getUTCDate() - 365);
+  const floor = floorDate.toISOString().slice(0, 10);
+  return chosen < floor ? floor : chosen;
 }
 
 /**

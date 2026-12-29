@@ -16,6 +16,7 @@ import { governanceSeeds } from './14-governance';
 import { rentalSeeds } from './15-rentals';
 import { superAdminSeeds } from './16-super-admin';
 import { securitySeeds } from './17-security';
+import { aiSeeds } from './18-ai';
 import { promotionSeeds } from './19-promotions';
 import { fullFlowSeeds } from './full-flows';
 
@@ -38,6 +39,7 @@ export const ALL_SEEDS: FlowSeed[] = [
   ...rentalSeeds,
   ...superAdminSeeds,
   ...securitySeeds,
+  ...aiSeeds,
   ...promotionSeeds,
   ...fullFlowSeeds,
 ];

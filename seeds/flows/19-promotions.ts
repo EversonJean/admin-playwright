@@ -21,7 +21,6 @@ import { apiRefuseBudget } from '../../helpers/counter-proposal';
 import {
   createRoleWithoutPermissionsDirect,
   execSql,
-  seedBirthdayCampaignDirect,
   seedOutboundDispatchesDirect,
   seedUserWithRoleDirect,
 } from '../../helpers/db-helper';
@@ -61,7 +60,7 @@ import {
 } from '../../helpers/promotions';
 import { tenantDayPlus } from '../../helpers/rain-plan';
 import { assertOk } from '../../helpers/response';
-import { setupAcceptedEvent } from '../../helpers/setup-flows';
+import { setupAcceptedEvent, suggestedBirthdayCampaign } from '../../helpers/setup-flows';
 import {
   activities,
   clients,
@@ -768,6 +767,7 @@ async function referrals(lot: Lot): Promise<void> {
 /** Festas do 19.7 que recebem a oferta: 5 dias atrás. As de quem deu nota 9 ou 10 ficam fora dos "últimos 10 dias". */
 const OFFER_PARTY_DAYS_AGO = 5;
 const PROMOTER_PARTY_DAYS_AGO = 20;
+const BIRTHDAY_PARTY_DAYS_AGO = 45;
 
 interface MessageTemplates {
   offer: string;
@@ -912,12 +912,14 @@ async function birthdaysAndComplaints(lot: Lot): Promise<void> {
   const people = await messageClients(lot, 'aniversario', 3);
   const children = ['Lia', 'Theo', 'Nina'];
   for (const [i, client] of people.entries()) {
-    seedBirthdayCampaignDirect({
+    const { eventId } = await suggestedBirthdayCampaign(lot.api, {
       tenantId: lot.company.tenantId,
       clientId: client.id,
-      honoreeFirstName: children[i]!,
+      child: children[i]!,
       messageText: 'Que tal repetir a festa do ano passado?',
     });
+    // Fora do período dos envios (10 e 30 dias): a festa só sustenta o consentimento da campanha.
+    completeDaysAgo(eventId, BIRTHDAY_PARTY_DAYS_AGO);
     lot.note(`Aniversário ${i + 1}: ${children[i]}`, `responsável ${client.name} · campanha aguardando a aprovação`);
     const conversationId = i === 0 ? openConversationDirect(lot.company.tenantId, client, 'A festa atrasou.') : null;
     seedNegativeFeedbackDirect(lot.company.tenantId, client.id, conversationId);

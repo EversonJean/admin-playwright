@@ -427,7 +427,8 @@ export type EquipmentUnitStatus =
   | 'Rented'
   | 'Returning'
   | 'InMaintenance'
-  | 'Retired';
+  | 'Retired'
+  | 'Missing';
 
 export interface EquipmentUnitListItem {
   id: string;
@@ -547,7 +548,7 @@ export async function inspectRentalBatch(
 
 // ─────────────────────────── fotos (CB-E, Etapa 328) ───────────────────────────
 
-export type RentalPhotoContext = 'Preparation' | 'OutboundInspection' | 'InboundInspection' | 'Damage' | 'Setup';
+export type RentalPhotoContext = 'Preparation' | 'OutboundInspection' | 'InboundInspection' | 'Damage' | 'Setup' | 'ReturnCheck';
 
 /** `RentalPhotoDto`. */
 export interface RentalPhoto {
@@ -922,7 +923,11 @@ export interface DamageReport {
   assetCode: string;
   equipmentTypeId: string;
   equipmentTypeName: string;
-  status: 'Reported' | 'UnderRepair' | 'Repaired' | 'WrittenOff';
+  /** 'Damage' = dano; 'Loss' = extravio ou peça que faltou (conferência da volta, Etapa 388). */
+  kind?: 'Damage' | 'Loss';
+  severity?: 'Minor' | 'Moderate' | 'Severe' | 'Irreparable';
+  description?: string;
+  status: 'Reported' | 'UnderRepair' | 'Repaired' | 'WrittenOff' | 'Found';
   isOpen: boolean;
   actualRepairCost: number | null;
   replacementCost: number | null;
