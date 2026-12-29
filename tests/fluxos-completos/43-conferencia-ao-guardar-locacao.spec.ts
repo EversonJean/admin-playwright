@@ -226,6 +226,7 @@ test.describe('Fluxo completo 43 — Conferência da volta da locação', () => 
     await expect(page.getByTestId('return-outcome-photo-required')).toBeVisible();
     await expect(page.getByTestId('return-outcome-submit')).toBeDisabled();
     await page.getByTestId('return-outcome-cancel').click();
+    await expect(page.getByTestId('return-outcome-title')).toHaveCount(0);
     await tab.getByTestId(`return-check-problem-${chairGroup.id}`).click();
     await fillUnitProblem(page, {
       assetCode: damaged.assetCode,

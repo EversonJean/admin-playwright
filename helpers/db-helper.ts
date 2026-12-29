@@ -1303,13 +1303,22 @@ export function countUserEventNotificationsDirect(userId: string, eventId: strin
  * de uma tela que ainda não existe: o access token aberto morre no próximo
  * request (depois que o cache de estado do token é esquecido) e o refresh emite
  * outro com o papel novo. Usado para o "Admin rebaixado com a tela aberta".
+ * O refresh so renova a familia com o carimbo atual do usuario
+ * (`RefreshToken.HasSessionStamp`), entao as sessoes abertas levam o carimbo novo.
  */
 export function setUserRoleDirect(userId: string, role: 'Owner' | 'Admin' | 'Manager' | 'Financial'): void {
   const safeId = userId.replace(/'/g, "''");
   execSql(`
-    UPDATE "Users"
-       SET "Role" = '${role}', "SecurityStamp" = replace(gen_random_uuid()::text, '-', ''), "UpdatedAt" = now()
-     WHERE "Id" = '${safeId}';
+    WITH changed AS (
+      UPDATE "Users"
+         SET "Role" = '${role}', "SecurityStamp" = replace(gen_random_uuid()::text, '-', ''), "UpdatedAt" = now()
+       WHERE "Id" = '${safeId}'
+      RETURNING "Id", "SecurityStamp"
+    )
+    UPDATE "RefreshTokens" t
+       SET "SessionStamp" = changed."SecurityStamp"
+      FROM changed
+     WHERE t."UserId" = changed."Id" AND t."Status" = 'Active';
   `);
 }
 

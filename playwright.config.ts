@@ -58,7 +58,8 @@ export default defineConfig({
   // Angular dev server (ng serve) local nao aguenta 4 workers simultaneos
   // em testes UI pesados (form fill + submit + waitForURL). 2 workers eh o
   // sweet spot: paralelismo razoavel sem timeouts intermitentes.
-  workers: 2,
+  // E2E_WORKERS troca o numero numa maquina que aguenta mais.
+  workers: Number(process.env.E2E_WORKERS) || 2,
   reporter: [
     ['html', { open: 'never' }],
     ['list'],
