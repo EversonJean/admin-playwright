@@ -72,7 +72,7 @@ test.describe('Fluxo 5.18 — Alavancas de margem do orçamento', () => {
     await applyMarginLever(authPage, 'removeDiscount');
     await expect(summaryTotal(authPage)).toHaveText('R$ 1.120,00');
     await expect(margin).toContainText('R$ 702,80');
-    await expect(authPage.getByTestId('margin-levers-outdated')).toContainText('O formulário mudou depois deste cálculo.');
+    await expect(authPage.getByTestId('margin-levers-outdated')).toContainText('O orçamento mudou depois deste cálculo.');
     await expect(marginLever(authPage, 'oneLessPerson').getByTestId('margin-lever-apply')).toBeDisabled();
     expect(await apiGetBudgetPricing(authApi, budget.id), 'aplicar não salva').toMatchObject({
       total: 1008,

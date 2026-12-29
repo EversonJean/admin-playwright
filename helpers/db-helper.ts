@@ -312,12 +312,15 @@ export function seedBirthdayCampaignDirect(input: {
   clientId: string;
   honoreeFirstName: string;
   messageText: string;
+  /** Uma campanha por data de nascimento: dois filhos do mesmo cliente fazem idades diferentes. Omitida: 6. */
+  ageTurning?: number;
 }): string {
   const id = randomUUID();
   const safeTenant = input.tenantId.replace(/'/g, "''");
   const safeClient = input.clientId.replace(/'/g, "''");
   const safeName = input.honoreeFirstName.replace(/'/g, "''");
   const safeText = input.messageText.replace(/'/g, "''");
+  const age = Math.trunc(input.ageTurning ?? 6);
   execSql(`
     INSERT INTO "BirthdayCampaigns"
       ("Id", "TenantId", "ClientId", "SourceEventId", "HonoreeFirstName", "HonoreeBirthDate",
@@ -325,8 +328,8 @@ export function seedBirthdayCampaignDirect(input: {
        "GeneratedAt", "CreatedAt", "UpdatedAt", "IsDeleted")
     VALUES
       ('${id}', '${safeTenant}', '${safeClient}', gen_random_uuid(), '${safeName}',
-       (current_date + 70 - interval '6 years')::date,
-       6, extract(year from current_date + 70)::int, (current_date + 70)::date, 1,
+       (current_date + 70 - interval '${age} years')::date,
+       ${age}, extract(year from current_date + 70)::int, (current_date + 70)::date, 1,
        '${safeText}', '${safeText}',
        now(), now(), now(), false);
   `);

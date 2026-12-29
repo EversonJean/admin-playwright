@@ -1,6 +1,7 @@
 import { APIRequestContext, Page, expect } from '@playwright/test';
 
 import { assertOk, readJson } from './response';
+import { formatCpf } from './test-data';
 
 /**
  * Conferência da data do evento (`docs/implementar/PLANO-CONFERENCIA-DA-DATA-DO-EVENTO.md`):
@@ -121,6 +122,21 @@ export async function passAcceptEventDateStep(page: Page, eventDate: string): Pr
   await expect(next).toBeEnabled();
   await next.click();
   await expect(page.getByTestId('accept-dialog-name')).toBeVisible();
+}
+
+/** O aceite pela página pública já aberta: data, CPF e o endereço do cliente como o da festa. O cliente já tem endereço. */
+export async function acceptOnThePublicPage(page: Page, cpf: string, eventDate: string): Promise<void> {
+  await page.getByTestId('public-budget-accept').click();
+  await passAcceptEventDateStep(page, eventDate);
+  await page.getByTestId('accept-dialog-cpf').fill(formatCpf(cpf));
+  await page.getByTestId('accept-dialog-next').click();
+  await page.getByTestId('accept-dialog-event-address-same-as-residence').click();
+  const accept = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && /\/api\/public\/budgets\/[^/]+\/accept$/.test(r.url()),
+  );
+  await page.getByTestId('accept-dialog-confirm').click();
+  expect((await accept).status(), 'o aceite pela página').toBe(200);
+  await expect(page.getByTestId('public-budget-accepted-title')).toBeVisible({ timeout: 30_000 });
 }
 
 // ─────────────────────────── Início ───────────────────────────

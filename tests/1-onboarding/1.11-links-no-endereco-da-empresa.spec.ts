@@ -34,7 +34,7 @@ import {
   uniqueCompanyAddress,
 } from '../../helpers/company-address';
 import { enableFeatureFlagDirect } from '../../helpers/db-helper';
-import { passAcceptEventDateStep } from '../../helpers/event-date-check';
+import { acceptOnThePublicPage } from '../../helpers/event-date-check';
 import { tenantDayPlus, uniqueSuffix } from '../../helpers/rain-plan';
 import { RentalHandoverTerm, apiIssueRentalHandoverTerm, apiPutRentalTermTemplate } from '../../helpers/rental-handover-term';
 import {
@@ -44,7 +44,7 @@ import {
   apiTransitionRental,
 } from '../../helpers/rental-preparation';
 import { openSessionPage, setupAcceptedEvent } from '../../helpers/setup-flows';
-import { fakeCpf, formatCpf } from '../../helpers/test-data';
+import { fakeCpf } from '../../helpers/test-data';
 import { snack } from '../../helpers/ui';
 
 /**
@@ -111,21 +111,6 @@ async function sendOnTheBudgetScreen(page: Page, budgetId: string): Promise<{ sh
   const link = page.getByTestId('send-budget-link');
   await expect(link).toBeVisible({ timeout: 30_000 });
   return { shown: await link.inputValue(), backUrl };
-}
-
-/** O aceite pela página pública já aberta (molde do 5.3 E6). */
-async function acceptOnThePublicPage(page: Page, cpf: string, eventDate: string): Promise<void> {
-  await page.getByTestId('public-budget-accept').click();
-  await passAcceptEventDateStep(page, eventDate);
-  await page.getByTestId('accept-dialog-cpf').fill(formatCpf(cpf));
-  await page.getByTestId('accept-dialog-next').click();
-  await page.getByTestId('accept-dialog-event-address-same-as-residence').click();
-  const accept = page.waitForResponse(
-    (r) => r.request().method() === 'POST' && /\/api\/public\/budgets\/[^/]+\/accept$/.test(r.url()),
-  );
-  await page.getByTestId('accept-dialog-confirm').click();
-  expect((await accept).status(), 'o aceite pela página').toBe(200);
-  await expect(page.getByTestId('public-budget-accepted-title')).toBeVisible({ timeout: 30_000 });
 }
 
 test.describe('Fluxo 1.11 — Links ao cliente no endereço da empresa', () => {

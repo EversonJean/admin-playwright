@@ -3,19 +3,22 @@ import {
   apiCompleteEvent,
   apiConfirmCollaborator,
   apiStartEvent,
+  setupCommunityEvent,
 } from '../../helpers/api-event-flow';
 import { execSql } from '../../helpers/db-helper';
+import { tenantDayPlus } from '../../helpers/rain-plan';
 import { assertOk, readJson } from '../../helpers/response';
 import { setupAcceptedEvent } from '../../helpers/setup-flows';
-import { acceptedEvents, checklistEvents, clients, collaborators, noteEvents, rainParties, staffEvents } from '../lib/builders';
+import { acceptedEvents, checklistEvents, clients, collaborators, noteEvents, partners, rainParties, staffEvents } from '../lib/builders';
 import { CHECKOUT_MANDATORY_ITEM, PORTAL_CHECKOUT_RULE_TITLE, todayCheckoutParties } from '../lib/checkout';
 import { FlowSeed } from '../lib/flow';
 import { Lot } from '../lib/lot';
-import { noteCollaborators, notePortalUsers, noteRoleUsers, noteSkills } from '../lib/notes';
+import { noteCollaborators, noteCompany, notePortalUsers, noteRoleUsers, noteSkills } from '../lib/notes';
 import { brDate, dayPlus, VENUES } from '../lib/random';
 import { games, noteGames, repertoireSlot } from './02-catalog';
 import { repertoireParties } from './06-events';
 import { dayOfWeekName } from './09-contracts';
+import { completeDaysAgo, createPromotion, partyWithInstallments, publicAddress } from './18-promotions';
 
 /**
  * Etapa 295 (13.10): três festas de HOJE com o checkout ligado, cada uma com
@@ -212,6 +215,84 @@ async function repertoireOnTheDay(lot: Lot): Promise<void> {
   }
 }
 
+// ───────────── Etapa 426 (fluxo 13.13) — a promoção no fim da festa ─────────────
+
+/** As duas promoções do 13.13. Com 10 dias de espera, a rodada da manhã não emite antes do teste. */
+async function endOfPartyPromotions(lot: Lot): Promise<void> {
+  const base = {
+    benefit: { type: 'FixedAmount', amount: 100 },
+    maxPerClient: 10,
+    validFrom: dayPlus(-60),
+    validUntil: null,
+    slotsTotal: null,
+    activate: true,
+  };
+  await createPromotion(lot, {
+    ...base,
+    name: 'Cupom de volta',
+    publicTitle: 'Desconto na sua próxima festa',
+    kind: 'PostEventReturn',
+    rule: { issueAfterDays: 10, autoIssue: true },
+    detail: '"Volte sempre" automática, R$ 100,00',
+  });
+  await createPromotion(lot, {
+    ...base,
+    name: 'Poste e ganhe cupom',
+    publicTitle: 'Poste a sua festa e ganhe',
+    kind: 'SocialPost',
+    rule: { requiredHandle: 'suaempresa', requiredHashtag: 'festafeliz', acceptStory: true, acceptFeed: true, submissionWindowDays: 30 },
+    detail: '"Postou, ganhou", R$ 100,00 em cupom · 30 dias para enviar o post',
+  });
+}
+
+/**
+ * As 6 festas do 13.13. As realizadas nascem no futuro, cada uma num dia, para a equipe ser
+ * escalada sem conflito, e só depois a data e a conclusão são movidas para ontem.
+ */
+async function endOfPartyParties(lot: Lot): Promise<void> {
+  const [first, second, third] = await clients(lot);
+  const [leader, pending, outsider] = await collaborators(lot);
+  const [salon] = await partners(lot);
+
+  let number = 0;
+  const note = (eventId: string, clientName: string, state: string): void =>
+    lot.note(`Fim da festa: Festa ${++number} (${state})`, `Cliente ${clientName} · endereço no Portal /portal/events/${eventId}`);
+  const futureDay = (): string => lot.freeDay(dayPlus(20));
+  const staffedYesterday = async (eventId: string): Promise<void> => {
+    await apiAssignCollaborator(lot.api, eventId, leader!.id, { isLeader: true });
+    await apiConfirmCollaborator(lot.api, eventId, leader!.id);
+    completeDaysAgo(eventId, 1);
+  };
+
+  const today = await partyWithInstallments(lot, first!.id, { budget: { eventDate: tenantDayPlus(0) } });
+  await apiAssignCollaborator(lot.api, today, leader!.id, { isLeader: true });
+  await startParty(lot, today, leader!.id);
+  note(today, first!.name, `hoje, em andamento, líder ${leader!.name}`);
+
+  for (const client of [second!, third!]) {
+    const eventId = await partyWithInstallments(lot, client.id, { budget: { eventDate: futureDay() } });
+    await staffedYesterday(eventId);
+    note(eventId, client.name, `realizada ontem, líder ${leader!.name}`);
+  }
+
+  const unanswered = await partyWithInstallments(lot, first!.id, { budget: { eventDate: futureDay() } });
+  await apiAssignCollaborator(lot.api, unanswered, pending!.id);
+  completeDaysAgo(unanswered, 1);
+  note(unanswered, first!.name, `realizada ontem, ${pending!.name} escalado e sem responder`);
+
+  const community = await setupCommunityEvent(lot.api, { eventDate: futureDay() });
+  await staffedYesterday(community.eventId);
+  note(community.eventId, 'que começa com "Escola"', `comunitária, realizada ontem, líder ${leader!.name}`);
+
+  const partnerParty = await partyWithInstallments(lot, salon!.id, {
+    budget: { eventDate: futureDay(), partnerSale: { endCustomerName: 'Família da festa' } },
+  });
+  await staffedYesterday(partnerParty);
+  note(partnerParty, salon!.name, `vendida por parceiro, realizada ontem, líder ${leader!.name}`);
+
+  lot.note('Fim da festa: colaborador fora de todas as festas', outsider!.name);
+}
+
 export const portalSeeds: FlowSeed[] = [
   {
     flow: '13',
@@ -274,6 +355,17 @@ export const portalSeeds: FlowSeed[] = [
       await noteGames(lot);
       await notePortalUsers(lot);
       await noteRoleUsers(lot);
+    },
+  },
+  {
+    flow: '13.13',
+    summary: 'a empresa com endereço público definido; 2 promoções ativas de R$ 100,00: "Cupom de volta", "Volte sempre" automática, e "Poste e ganhe cupom", "Postou, ganhou"; 6 festas: a 1 de hoje, em andamento, e as outras realizadas ontem: a 2 e a 3 com o mesmo líder da 1, a 4 com um colaborador que ainda não respondeu à escala, a 5 comunitária e a 6 vendida por parceiro; e 3 colaboradores com acesso ao Portal: o líder, o que não respondeu e um que não está em nenhuma dessas festas.',
+    run: async (lot) => {
+      noteCompany(lot);
+      lot.note('Endereço público da empresa', (await publicAddress(lot)).subdomain!);
+      await endOfPartyPromotions(lot);
+      await endOfPartyParties(lot);
+      await notePortalUsers(lot);
     },
   },
 ];

@@ -57,7 +57,9 @@ No arquivo da área (`flows/05-budgets.ts`), uma entrada por fluxo, com o **mesm
 - Usuário de perfil, de Portal e Super Admin nascem por SQL com a senha `Dev12345!`, copiando o hash do `superadmin@dev.local`: banco sem o seed de desenvolvimento não tem de onde copiar.
 - O back e o banco têm de ser o mesmo par: carga confirmando e-mail num banco e back lendo outro morre em `Auth.EmailNotVerified` (o `lot.ts` diz isso no erro). Para a aplicação de dev, `--db` com o banco dela.
 - `apiCreateBudget` com `packageId` e a mesma atividade em `activityIds` cria o pacote E uma linha avulsa: a atividade entra em dobro no total, e a metade avulsa congela o preço. Orçamento só com pacote passa `activityIds: []` (fluxo 5.12, 2026-12-12).
-- Festa de hoje ou de amanhã não nasce por orçamento (a validade vai até a véspera): o `setupAcceptedEvent` cria no futuro e move a data. Datas da massa saem de `dayPlus`, sempre à frente.
+- Festa de hoje ou de amanhã não nasce por orçamento (a validade vai até a véspera): o `setupAcceptedEvent` cria no futuro e move a data. Datas da massa saem de `dayPlus`, sempre à frente; a de hoje, ou a que a tela compara com hoje, sai de `tenantDayPlus` (`helpers/rain-plan.ts`, fuso da empresa), porque o `dayPlus` usa o dia UTC e depois das 21h de Brasília já é amanhã (fluxo 13.13).
+- Festa de hoje só aceita "Encerrar festa" pelo Portal de 3 h antes do início a 3 h depois do fim previstos (`CheckInToleranceHours`, padrão 3; fora disso, 409 `CollaboratorAssistant.OutsideEventWindow`): o horário da festa da massa precisa cobrir a hora do teste (fluxo 13.13).
+- Fluxo que envia divulgação por WhatsApp cria clientes próprios, nunca os de `clients(lot)`: o contato recebe uma mensagem de marketing a cada 30 dias, e o envio de um fluxo barraria o do outro (`messageClients` em `flows/18-promotions.ts`).
 
 ## Veja também
 
